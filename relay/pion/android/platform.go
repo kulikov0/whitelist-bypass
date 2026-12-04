@@ -46,8 +46,10 @@ type StatusEmitter struct{}
 func (StatusEmitter) EmitStatus(status string)   { common.EmitStatus(status) }
 func (StatusEmitter) EmitStatusError(msg string) { common.EmitStatusError(msg) }
 
-type PCConfigurer struct{}
+type PCConfigurer struct {
+	MaxReadBuffer bool
+}
 
-func (PCConfigurer) ConfigureSettingEngine(settingEngine *webrtc.SettingEngine) {
-	settingEngine.SetNet(&common.AndroidNet{})
+func (c PCConfigurer) ConfigureSettingEngine(settingEngine *webrtc.SettingEngine) {
+	settingEngine.SetNet(&common.AndroidNet{MaxReadBuffer: c.MaxReadBuffer})
 }

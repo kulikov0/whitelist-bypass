@@ -87,7 +87,8 @@ func main() {
 	)
 	inner.OnConnected = func(tun tunnel.DataTunnel) {
 		readBuf := common.VP8BufSize
-		if _, ok := tun.(*rtc.DCTunnel); ok {
+		switch tun.(type) {
+		case *rtc.DCTunnel, *rtc.MultiTrackKCPTunnel:
 			readBuf = common.DCBufSize
 		}
 		bridge := tunnel.NewRelayBridgeWithAuth(tun, "joiner", readBuf, log.Printf, *socksUser, *socksPass)

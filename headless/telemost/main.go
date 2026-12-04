@@ -20,6 +20,7 @@ import (
 	"whitelist-bypass/relay/common"
 	tmapi "whitelist-bypass/relay/telemost"
 	"whitelist-bypass/relay/tunnel"
+	"whitelist-bypass/relay/tunnel/rtc"
 )
 
 const (
@@ -486,9 +487,13 @@ func (b *Bridge) handleMessage(raw []byte) {
 				if b.boundPeers == nil {
 					b.boundPeers = make(map[string]bool)
 				}
+				newlyBound := !b.boundPeers[fullPid]
 				b.boundPeers[fullPid] = true
 				delete(b.unboundPeers, fullPid)
 				b.mu.Unlock()
+				if newlyBound && b.relay != nil {
+					b.relay.RequestKeyframe()
+				}
 			} else if fullPid != "" {
 				b.mu.Lock()
 				wasBound := b.boundPeers[fullPid]
@@ -741,7 +746,11 @@ func (b *Bridge) initRelay() {
 		if b.activeBridge != nil {
 			b.activeBridge.Reset()
 		}
-		b.activeBridge = tunnel.NewRelayBridge(tun, "creator", common.VP8BufSize, log.Printf)
+		bridgeReadBuf := common.VP8BufSize
+		if _, ok := tun.(*rtc.MultiTrackKCPTunnel); ok {
+			bridgeReadBuf = b.readBuf
+		}
+		b.activeBridge = tunnel.NewRelayBridge(tun, "creator", bridgeReadBuf, log.Printf)
 		b.activeBridge.SetUpstreamSocks(b.upstreamSocks, b.upstreamUser, b.upstreamPass)
 		b.activeBridge.SetOnPeerConfig(func(fps, batch, trackCount int) {
 			if trackCount >= 2 {

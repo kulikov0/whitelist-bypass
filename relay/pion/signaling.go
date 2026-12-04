@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"sync"
+	"time"
 
 	"whitelist-bypass/relay/common"
 	"whitelist-bypass/relay/telemost"
@@ -74,7 +75,7 @@ func NewPionAPI(localIP string) (*webrtc.API, error) {
 	// Telemost SFU is DTLS-active for subscribers; Pion must answer passive.
 	return telemost.NewAPI(func(settingEngine *webrtc.SettingEngine) {
 		settingEngine.SetNet(&common.AndroidNet{LocalIP: localIP})
-	})
+	}, nil)
 }
 
 type WSHelper struct {
@@ -183,50 +184,53 @@ func ReadTrack(track *webrtc.TrackRemote, handler func([]byte), logFn func(strin
 	var haveLastSeq bool
 	frameValid := false
 	recvCount := 0
+	reorderer := rtc.NewRTPReorderer()
 	buf := make([]byte, common.RTPBufSize)
 	for {
 		n, _, err := track.Read(buf)
 		if err != nil {
 			return
 		}
-		pkt := &rtp.Packet{}
-		if pkt.Unmarshal(buf[:n]) != nil {
+		packet := &rtp.Packet{}
+		if packet.Unmarshal(append([]byte(nil), buf[:n]...)) != nil {
 			continue
 		}
-		if haveLastSeq && pkt.SequenceNumber != lastSeq+1 {
-			frameValid = false
-			frameBuf = frameBuf[:0]
-		}
-		lastSeq = pkt.SequenceNumber
-		haveLastSeq = true
+		for _, pkt := range reorderer.Push(packet, time.Now()) {
+			if haveLastSeq && pkt.SequenceNumber != lastSeq+1 {
+				frameValid = false
+				frameBuf = frameBuf[:0]
+			}
+			lastSeq = pkt.SequenceNumber
+			haveLastSeq = true
 
-		vp8Payload, err := vp8Pkt.Unmarshal(pkt.Payload)
-		if err != nil {
+			vp8Payload, err := vp8Pkt.Unmarshal(pkt.Payload)
+			if err != nil {
+				frameValid = false
+				frameBuf = frameBuf[:0]
+				continue
+			}
+			if vp8Pkt.S == 1 {
+				frameBuf = frameBuf[:0]
+				frameValid = true
+			}
+			if !frameValid {
+				continue
+			}
+			frameBuf = append(frameBuf, vp8Payload...)
+			if !pkt.Marker {
+				continue
+			}
+			recvCount++
+			if common.Debug && (recvCount <= 3 || recvCount%200 == 0) {
+				logFn("%s: recv vp8 frame #%d %d bytes", prefix, recvCount, len(frameBuf))
+			}
+			if handler != nil {
+				frame := make([]byte, len(frameBuf))
+				copy(frame, frameBuf)
+				handler(frame)
+			}
+			frameBuf = frameBuf[:0]
 			frameValid = false
-			frameBuf = frameBuf[:0]
-			continue
 		}
-		if vp8Pkt.S == 1 {
-			frameBuf = frameBuf[:0]
-			frameValid = true
-		}
-		if !frameValid {
-			continue
-		}
-		frameBuf = append(frameBuf, vp8Payload...)
-		if !pkt.Marker {
-			continue
-		}
-		recvCount++
-		if common.Debug && (recvCount <= 3 || recvCount%200 == 0) {
-			logFn("%s: recv vp8 frame #%d %d bytes", prefix, recvCount, len(frameBuf))
-		}
-		if handler != nil {
-			frame := make([]byte, len(frameBuf))
-			copy(frame, frameBuf)
-			handler(frame)
-		}
-		frameBuf = frameBuf[:0]
-		frameValid = false
 	}
 }

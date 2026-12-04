@@ -14,7 +14,11 @@ import (
 	"github.com/kulikov0/headless-client"
 	"github.com/kulikov0/headless-client/webrtc"
 	"github.com/pion/interceptor"
+	"github.com/pion/interceptor/pkg/nack"
+	"github.com/pion/transport/v4/stdnet"
+	"whitelist-bypass/relay/common"
 	"whitelist-bypass/relay/headlessapi"
+	"whitelist-bypass/relay/tunnel/rtc"
 )
 
 const (
@@ -78,7 +82,7 @@ type Client struct {
 	InstanceID string
 }
 
-func NewAPI(configure func(*webrtc.SettingEngine)) (*webrtc.API, error) {
+func NewAPI(configure func(*webrtc.SettingEngine), keyframeRequests *KeyframeRequestInterceptor) (*webrtc.API, error) {
 	mediaEngine := &webrtc.MediaEngine{}
 	if err := mediaEngine.RegisterDefaultCodecs(); err != nil {
 		return nil, err
@@ -87,22 +91,38 @@ func NewAPI(configure func(*webrtc.SettingEngine)) (*webrtc.API, error) {
 		return nil, fmt.Errorf("telemost: %w", err)
 	}
 	registry := &interceptor.Registry{}
-	if err := webrtc.RegisterDefaultInterceptors(mediaEngine, registry); err != nil {
+	if err := webrtc.RegisterDefaultInterceptorsWithOptions(mediaEngine, registry,
+		webrtc.WithNackGeneratorOptions(
+			nack.GeneratorInterval(rtc.NACKInterval),
+			nack.GeneratorSize(rtc.NACKWindow),
+			nack.GeneratorMaxNacksPerPacket(rtc.NACKMaxRetries),
+		),
+	); err != nil {
 		return nil, err
+	}
+	if keyframeRequests != nil {
+		registry.Add(keyframeRequests)
 	}
 	return headlessapi.WebRTCAPI(
 		headlessapi.Options{
 			Profile:            headless.ChromeWindows,
 			AnswerAsDTLSServer: true,
-			Configure:          configure,
+			Configure: func(settingEngine *webrtc.SettingEngine) {
+				if baseNet, err := stdnet.NewNet(); err == nil {
+					settingEngine.SetNet(&common.ReadBufferNet{Net: baseNet})
+				}
+				if configure != nil {
+					configure(settingEngine)
+				}
+			},
 		},
 		webrtc.WithMediaEngine(mediaEngine),
 		webrtc.WithInterceptorRegistry(registry),
 	)
 }
 
-func NewPeerConnection(config webrtc.Configuration) (*webrtc.PeerConnection, error) {
-	api, err := NewAPI(nil)
+func NewPeerConnection(config webrtc.Configuration, keyframeRequests *KeyframeRequestInterceptor) (*webrtc.PeerConnection, error) {
+	api, err := NewAPI(nil, keyframeRequests)
 	if err != nil {
 		return nil, err
 	}

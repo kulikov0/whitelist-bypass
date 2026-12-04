@@ -15,6 +15,8 @@ const (
 	MsgUDPReply   byte = 0x07
 	MsgConfig     byte = 0x08
 	MsgConfigAck  byte = 0x09
+	MsgFrameSeq   byte = 0x0A
+	MsgFrameNack  byte = 0x0B
 
 	WireHeaderLen = 4 + 1
 

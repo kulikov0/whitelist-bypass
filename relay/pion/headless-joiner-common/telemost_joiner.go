@@ -67,6 +67,8 @@ type TelemostHeadlessJoiner struct {
 	reliable    bool
 	dualTrack   bool
 
+	keyframeRequests *tmapi.KeyframeRequestInterceptor
+
 	httpClient *http.Client
 	instanceID string
 
@@ -196,6 +198,7 @@ func (j *TelemostHeadlessJoiner) resetSessionState() {
 	j.pubPending = nil
 	j.sampleTrack = nil
 	j.vp8tunnel = nil
+	j.keyframeRequests = nil
 	j.initBundleSent = false
 	j.boundMu.Lock()
 	j.boundPeers = nil
@@ -413,16 +416,16 @@ func (j *TelemostHeadlessJoiner) sendICE(cand *webrtc.ICECandidate, target strin
 func (j *TelemostHeadlessJoiner) initPC() {
 	config := webrtc.Configuration{ICEServers: j.iceServers}
 
-	newAPI := func() (*webrtc.API, error) {
+	newAPI := func(keyframeRequests *tmapi.KeyframeRequestInterceptor) (*webrtc.API, error) {
 		return tmapi.NewAPI(func(settingEngine *webrtc.SettingEngine) {
 			settingEngine.DetachDataChannels()
 			if j.PCConfig != nil {
 				j.PCConfig.ConfigureSettingEngine(settingEngine)
 			}
-		})
+		}, keyframeRequests)
 	}
 
-	subAPI, err := newAPI()
+	subAPI, err := newAPI(nil)
 	if err != nil {
 		j.logFn("telemost-joiner: ERROR: create subscriber webrtc API: %v", err)
 		return
@@ -459,7 +462,9 @@ func (j *TelemostHeadlessJoiner) initPC() {
 		}, j.logFn, "telemost-joiner")
 	})
 
-	pubAPI, err := newAPI()
+	keyframeRequests := tmapi.NewKeyframeRequestInterceptor()
+	j.keyframeRequests = keyframeRequests
+	pubAPI, err := newAPI(keyframeRequests)
 	if err != nil {
 		j.logFn("telemost-joiner: ERROR: create publisher webrtc API: %v", err)
 		return
@@ -493,6 +498,8 @@ func (j *TelemostHeadlessJoiner) initPC() {
 			j.logFn("telemost-joiner: === VP8 TUNNEL CONNECTED ===")
 			j.Status.EmitStatus(common.StatusTunnelConnected)
 			j.vp8tunnel = rtc.NewVP8DataTunnel(j.sampleTrack, j.obf, j.logFn)
+			j.vp8tunnel.SetKeyframeOnRequest()
+			keyframeRequests.SetHandler(j.vp8tunnel.RequestKeyframe)
 			vp8tun := j.vp8tunnel
 			vp8tun.Start(j.vp8FPS, j.vp8Batch)
 			var active tunnel.DataTunnel = vp8tun
@@ -500,6 +507,8 @@ func (j *TelemostHeadlessJoiner) initPC() {
 				mt := rtc.NewMultiTrackTunnel([]*rtc.VP8DataTunnel{vp8tun})
 				active = rtc.NewMultiTrackKCPTunnel(mt, j.logFn)
 				j.logFn("telemost-joiner: per-track kcp reliability active over video tunnel")
+			} else if j.dualTrack {
+				active = tmapi.NewSharingReorderTunnel(vp8tun, j.logFn)
 			}
 			if !j.configAck.acknowledged() {
 				trackCount := 1
@@ -837,9 +846,13 @@ func (j *TelemostHeadlessJoiner) handleMessage(raw []byte) {
 				if j.boundPeers == nil {
 					j.boundPeers = make(map[string]bool)
 				}
+				newlyBound := !j.boundPeers[fullPid]
 				j.boundPeers[fullPid] = true
 				delete(j.unboundPeers, fullPid)
 				j.boundMu.Unlock()
+				if newlyBound && j.keyframeRequests != nil {
+					j.keyframeRequests.RequestKeyframe()
+				}
 			} else if fullPid != "" {
 				j.boundMu.Lock()
 				wasBound := j.boundPeers[fullPid]

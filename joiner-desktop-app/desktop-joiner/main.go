@@ -285,7 +285,8 @@ func main() {
 	)
 	onConnected := func(t tunnel.DataTunnel) {
 		readBuf := common.VP8BufSize
-		if _, ok := t.(*rtc.DCTunnel); ok {
+		switch t.(type) {
+		case *rtc.DCTunnel, *rtc.MultiTrackKCPTunnel:
 			readBuf = common.DCBufSize
 		}
 		bridgeMu.Lock()

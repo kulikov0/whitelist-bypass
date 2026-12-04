@@ -29,12 +29,14 @@ const (
 )
 
 type VP8DataTunnel struct {
-	track     *webrtc.TrackLocalStaticSample
-	logFn     func(string, ...any)
-	obf       *tunnel.TunnelObfuscator
-	stopCh    chan struct{}
-	sendQueue chan []byte
-	cfgChan   chan struct{}
+	track       *webrtc.TrackLocalStaticSample
+	logFn       func(string, ...any)
+	obf         *tunnel.TunnelObfuscator
+	stopCh      chan struct{}
+	sendQueue   chan []byte
+	resendQueue chan []byte
+	cfgChan     chan struct{}
+	keyframeCh  chan struct{}
 
 	stopOnce sync.Once
 	running  atomic.Bool
@@ -46,6 +48,8 @@ type VP8DataTunnel struct {
 	keepaliveMax    time.Duration
 	keepalivePadMax int
 
+	keyframeOnRequest bool
+
 	sentFrames      atomic.Uint64
 	recvFrames      atomic.Uint64
 	keepaliveFrames atomic.Uint64
@@ -55,6 +59,7 @@ type VP8DataTunnel struct {
 	OnPeerRestart func()
 
 	WriteFrame func([]byte) error
+	WrapData   func([]byte) []byte
 }
 
 func (t *VP8DataTunnel) SetOnData(fn func([]byte))  { t.OnData = fn }
@@ -75,7 +80,9 @@ func NewVP8DataTunnelWithQueue(track *webrtc.TrackLocalStaticSample, obf *tunnel
 		logFn:           logFn,
 		stopCh:          make(chan struct{}),
 		sendQueue:       make(chan []byte, queueDepth),
+		resendQueue:     make(chan []byte, queueDepth),
 		cfgChan:         make(chan struct{}, 1),
+		keyframeCh:      make(chan struct{}, 1),
 		fps:             defaultVP8FPS,
 		batch:           defaultVP8Batch,
 		keepaliveMin:    keepaliveIdleMin,
@@ -121,6 +128,22 @@ func (t *VP8DataTunnel) Reconfigure(fps, batch int) {
 	}
 }
 
+func (t *VP8DataTunnel) SetKeyframeOnRequest() {
+	t.cfgMu.Lock()
+	t.keyframeOnRequest = true
+	t.cfgMu.Unlock()
+}
+
+func (t *VP8DataTunnel) RequestKeyframe() {
+	if common.Debug {
+		t.logFn("vp8tunnel: keyframe requested")
+	}
+	select {
+	case t.keyframeCh <- struct{}{}:
+	default:
+	}
+}
+
 func (t *VP8DataTunnel) FPS() int {
 	t.cfgMu.Lock()
 	defer t.cfgMu.Unlock()
@@ -157,6 +180,13 @@ func (t *VP8DataTunnel) TrySendData(data []byte) bool {
 	}
 }
 
+func (t *VP8DataTunnel) Resend(frame []byte) {
+	select {
+	case t.resendQueue <- frame:
+	case <-t.stopCh:
+	}
+}
+
 func (t *VP8DataTunnel) Start(fps, batch int) {
 	t.cfgMu.Lock()
 	if fps > 0 {
@@ -188,6 +218,27 @@ func (t *VP8DataTunnel) currentRate() (fps, batch int) {
 	return t.fps, t.batch
 }
 
+func (t *VP8DataTunnel) wrapData(data []byte) []byte {
+	if t.WrapData == nil {
+		return data
+	}
+	return t.WrapData(data)
+}
+
+func (t *VP8DataTunnel) nextFrame() ([]byte, bool) {
+	select {
+	case frame := <-t.resendQueue:
+		return frame, true
+	default:
+	}
+	select {
+	case data := <-t.sendQueue:
+		return t.wrapData(data), true
+	default:
+		return nil, false
+	}
+}
+
 func sampleIntervalFor(fps, batch int) time.Duration {
 	if fps < 1 {
 		fps = 1
@@ -215,6 +266,17 @@ func pacedBatchFor(batch int) int {
 }
 
 func (t *VP8DataTunnel) writerLoop() {
+	firstKeyframeSent := false
+	keepaliveFrame := func(padLen int) []byte {
+		t.cfgMu.Lock()
+		keyframeOnRequest := t.keyframeOnRequest
+		t.cfgMu.Unlock()
+		if keyframeOnRequest && firstKeyframeSent {
+			return t.obf.EncodeInterframeKeepalive()
+		}
+		firstKeyframeSent = true
+		return t.obf.EncodeKeepalive(padLen)
+	}
 	for {
 		fps, batch := t.currentRate()
 		pacedBatch := pacedBatchFor(batch)
@@ -273,6 +335,19 @@ func (t *VP8DataTunnel) writerLoop() {
 			}
 		}
 
+		wake := func(frame []byte) {
+			if !idle.Stop() {
+				select {
+				case <-idle.C:
+				default:
+				}
+			}
+			emit(t.obf.EncodeData(frame), false)
+			idleTicks = 0
+			spinning = true
+			ticker.Reset(sampleInterval)
+		}
+
 		for !reconfigure {
 			if spinning {
 				select {
@@ -283,25 +358,26 @@ func (t *VP8DataTunnel) writerLoop() {
 					return
 				case <-t.cfgChan:
 					reconfigure = true
+				case <-t.keyframeCh:
+					emit(t.obf.EncodeKeepalive(keepalivePad), true)
 				case <-drift.C:
 					repace()
 				case <-ticker.C:
-					select {
-					case data := <-t.sendQueue:
-						emit(t.obf.EncodeData(data), false)
+					if frame, ok := t.nextFrame(); ok {
+						emit(t.obf.EncodeData(frame), false)
 						idleTicks = 0
-					default:
-						idleTicks++
-						switch {
-						case idleTicks >= keepaliveEvery:
-							idleTicks = 0
-							emit(t.obf.EncodeKeepalive(keepalivePad), true)
-							keepaliveEvery, keepalivePad = t.nextKeepalive(sampleInterval)
-						case idleTicks >= idleSpinTicks:
-							ticker.Stop()
-							spinning = false
-							idle.Reset(time.Duration(keepaliveEvery-idleTicks) * sampleInterval)
-						}
+						continue
+					}
+					idleTicks++
+					switch {
+					case idleTicks >= keepaliveEvery:
+						idleTicks = 0
+						emit(keepaliveFrame(keepalivePad), true)
+						keepaliveEvery, keepalivePad = t.nextKeepalive(sampleInterval)
+					case idleTicks >= idleSpinTicks:
+						ticker.Stop()
+						spinning = false
+						idle.Reset(time.Duration(keepaliveEvery-idleTicks) * sampleInterval)
 					}
 				}
 				continue
@@ -314,22 +390,17 @@ func (t *VP8DataTunnel) writerLoop() {
 				return
 			case <-t.cfgChan:
 				reconfigure = true
+			case <-t.keyframeCh:
+				emit(t.obf.EncodeKeepalive(keepalivePad), true)
 			case <-drift.C:
 				repace()
+			case frame := <-t.resendQueue:
+				wake(frame)
 			case data := <-t.sendQueue:
-				if !idle.Stop() {
-					select {
-					case <-idle.C:
-					default:
-					}
-				}
-				emit(t.obf.EncodeData(data), false)
-				idleTicks = 0
-				spinning = true
-				ticker.Reset(sampleInterval)
+				wake(t.wrapData(data))
 			case <-idle.C:
 				idleTicks = 0
-				emit(t.obf.EncodeKeepalive(keepalivePad), true)
+				emit(keepaliveFrame(keepalivePad), true)
 				keepaliveEvery, keepalivePad = t.nextKeepalive(sampleInterval)
 				idle.Reset(time.Duration(keepaliveEvery) * sampleInterval)
 			}

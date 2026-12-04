@@ -124,6 +124,10 @@ func (o *TunnelObfuscator) EncodeKeepalive(padLen int) []byte {
 	return out
 }
 
+func (o *TunnelObfuscator) EncodeInterframeKeepalive() []byte {
+	return o.dataHeader()
+}
+
 func (o *TunnelObfuscator) EncodeData(payload []byte) []byte {
 	hdr := o.dataHeader()
 	nonce := make([]byte, o.aead.NonceSize())

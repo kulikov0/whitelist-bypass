@@ -16,15 +16,30 @@ func init() {
 
 // AndroidNet implements transport.Net without netlink interface enumeration
 type AndroidNet struct {
-	LocalIP string
+	LocalIP       string
+	MaxReadBuffer bool
 }
 
 func (n *AndroidNet) ListenPacket(network string, address string) (net.PacketConn, error) {
-	return net.ListenPacket(network, address)
+	conn, err := net.ListenPacket(network, address)
+	if err != nil {
+		return nil, err
+	}
+	if udpConn, ok := conn.(*net.UDPConn); ok && n.MaxReadBuffer {
+		SetUDPReadBufferToMax(udpConn)
+	}
+	return conn, nil
 }
 
 func (n *AndroidNet) ListenUDP(network string, locAddr *net.UDPAddr) (transport.UDPConn, error) {
-	return net.ListenUDP(network, locAddr)
+	conn, err := net.ListenUDP(network, locAddr)
+	if err != nil {
+		return nil, err
+	}
+	if n.MaxReadBuffer {
+		SetUDPReadBufferToMax(conn)
+	}
+	return conn, nil
 }
 
 type wrappedTCPListener struct {
