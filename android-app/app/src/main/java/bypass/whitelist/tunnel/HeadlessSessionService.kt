@@ -58,7 +58,10 @@ class HeadlessSessionService : Service() {
         }
     }
 
-
+    fun updateStatus(status: VpnStatus) {
+        if (!sessionRunning) return
+        updateNotification(getString(status.labelRes))
+    }
 
     private fun startSession() {
         if (stopInProgress || sessionRunning) return

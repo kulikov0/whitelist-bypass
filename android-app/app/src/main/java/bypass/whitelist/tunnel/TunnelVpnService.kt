@@ -90,6 +90,7 @@ class TunnelVpnService : VpnService() {
     fun updateStatus(status: VpnStatus) {
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIFICATION_ID, buildNotification(getString(status.labelRes)))
+        HeadlessSessionService.instance?.updateStatus(status)
         TunnelServiceState.vpnStatusCallback?.invoke(status)
         TunnelServiceState.requestTileRefresh(this)
     }
@@ -120,6 +121,7 @@ class TunnelVpnService : VpnService() {
                     vpnFd = null
                     @Suppress("DEPRECATION")
                     stopForeground(true)
+                    HeadlessSessionService.requestDependentStop(this@TunnelVpnService)
                     disconnectCallback?.invoke()
                     TunnelServiceState.requestTileRefresh(this@TunnelVpnService)
                     stopSelf()
@@ -219,6 +221,7 @@ class TunnelVpnService : VpnService() {
             startInProgress = false
             TunnelServiceState.logCallback?.invoke("Failed to establish VPN")
             TunnelServiceState.vpnStatusCallback?.invoke(VpnStatus.CALL_FAILED)
+            HeadlessSessionService.requestDependentStop(this)
             stopSelf()
             return
         }
