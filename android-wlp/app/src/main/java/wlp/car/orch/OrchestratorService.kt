@@ -30,6 +30,7 @@ import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
 import wlp.car.net.Reachability
 import wlp.car.prefs.Prefs
+import wlp.car.wlp.WlpEngine
 
 class OrchestratorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -45,8 +46,8 @@ class OrchestratorService : Service() {
         super.onCreate()
         ensureChannel()
         val direct = DirectVpnEngine(RealLibboxGateway(applicationContext))
-        val wlp = DebugWlpPort()
-        machine = ModeMachine(direct, wlp, Reachability())
+        val wlp = WlpEngine(applicationContext)
+        machine = ModeMachine(direct, wlp, Reachability.forContext(applicationContext))
         status = machine.mode
         source = lastSource
     }
@@ -191,7 +192,3 @@ class OrchestratorService : Service() {
     }
 }
 
-private class DebugWlpPort : WlpPort {
-    override suspend fun start(routes: String): Boolean = true
-    override suspend fun stop() {}
-}
