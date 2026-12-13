@@ -42,11 +42,15 @@ class WlpEngine(
                 ).create()
             } catch (t: Throwable) {
                 Log.e(TAG, "hub call failed: ${t.message}")
+                wlp.car.orch.OrchestratorService.lastError = t.message ?: "hub call failed"
+                wlp.car.orch.OrchestratorService.appendLog("hub call: ${t.message}")
                 return false
             }
 
         if (!joiner.start(link)) {
             Log.e(TAG, "headless join failed")
+            wlp.car.orch.OrchestratorService.lastError = "headless join failed"
+            wlp.car.orch.OrchestratorService.appendLog("headless join failed")
             joiner.stop()
             return false
         }

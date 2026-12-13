@@ -35,8 +35,8 @@ class VpnPreferUrlOpener(private val context: Context) : UrlOpener {
 
 class HttpHubClient(
     private val opener: UrlOpener = DefaultUrlOpener,
-    private val connectTimeoutMs: Int = 8_000,
-    private val readTimeoutMs: Int = 12_000,
+    private val connectTimeoutMs: Int = 2_500,
+    private val readTimeoutMs: Int = 4_000,
 ) : HubClient {
     override fun fetchText(url: String): String? {
         return try {

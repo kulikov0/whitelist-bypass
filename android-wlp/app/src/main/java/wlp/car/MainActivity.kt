@@ -1,39 +1,30 @@
 package wlp.car
 
-import android.content.Intent
 import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.widget.Button
-import android.widget.LinearLayout
+import android.view.View
+import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.button.MaterialButtonToggleGroup
 import wlp.car.orch.OrchestratorService
+import wlp.car.prefs.Prefs
+import wlp.car.ui.StatusCopy
+import wlp.car.ui.StatusDot
 
 class MainActivity : AppCompatActivity() {
-    private lateinit var statusView: TextView
     private val handler = Handler(Looper.getMainLooper())
+    private var lastLogCount = -1
+    private var bindingUi = false
     private val refresh =
         object : Runnable {
             override fun run() {
-                statusView.text =
-                    buildString {
-                        append(getString(R.string.app_name))
-                        append('\n')
-                        append("mode=")
-                        append(OrchestratorService.status.name.lowercase())
-                        append('\n')
-                        append("source=")
-                        append(OrchestratorService.source.name.lowercase())
-                        val extra = OrchestratorService.detail
-                        if (extra.isNotBlank() && extra != "source=${OrchestratorService.source.name.lowercase()}") {
-                            append('\n')
-                            append(extra)
-                        }
-                    }
-                handler.postDelayed(this, 1000)
+                bindStatus()
+                handler.postDelayed(this, 500)
             }
         }
 
@@ -42,40 +33,29 @@ class MainActivity : AppCompatActivity() {
             if (result.resultCode == RESULT_OK) {
                 OrchestratorService.start(this)
             } else {
-                OrchestratorService.detail = "vpn_permission_needed"
+                OrchestratorService.lastError = "vpn_permission_needed"
+                OrchestratorService.appendLog("vpn permission denied")
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root =
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(48, 96, 48, 48)
+        setContentView(R.layout.activity_main)
+        findViewById<MaterialButton>(R.id.reconnect).setOnClickListener {
+            ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_RECONNECT) }
+        }
+        val group = findViewById<MaterialButtonToggleGroup>(R.id.modeGroup)
+        group.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (bindingUi || !isChecked) return@addOnButtonCheckedListener
+            when (checkedId) {
+                R.id.modeAuto ->
+                    ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_CLEAR_FORCE) }
+                R.id.modeDirect ->
+                    ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_FORCE_DIRECT) }
+                R.id.modeWlp ->
+                    ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_FORCE_WLP) }
             }
-        statusView = TextView(this).apply { textSize = 28f }
-        root.addView(statusView)
-        root.addView(
-            actionButton("Reconnect") {
-                ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_RECONNECT) }
-            },
-        )
-        root.addView(
-            actionButton("Force Direct") {
-                ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_FORCE_DIRECT) }
-            },
-        )
-        root.addView(
-            actionButton("Force WLP") {
-                ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_FORCE_WLP) }
-            },
-        )
-        root.addView(
-            actionButton("Auto") {
-                ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_CLEAR_FORCE) }
-            },
-        )
-        setContentView(root)
+        }
         ensureVpnThen { OrchestratorService.start(this) }
     }
 
@@ -89,6 +69,50 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun bindStatus() {
+        val copy =
+            StatusCopy.of(
+                OrchestratorService.status,
+                OrchestratorService.source,
+                Prefs.forceMode(this),
+                OrchestratorService.lastError,
+            )
+        findViewById<TextView>(R.id.headline).text = copy.headline
+        findViewById<TextView>(R.id.reason).text = copy.reason
+        findViewById<TextView>(R.id.configValue).text = copy.configLabel
+        findViewById<TextView>(R.id.forceValue).text = copy.forceLabel
+        findViewById<TextView>(R.id.errorValue).text = copy.errorLabel
+        findViewById<View>(R.id.statusDot).setBackgroundResource(
+            when (copy.dot) {
+                StatusDot.GREEN -> R.drawable.bg_status_dot_green
+                StatusDot.BLUE -> R.drawable.bg_status_dot_blue
+                StatusDot.GRAY -> R.drawable.bg_status_dot_idle
+                StatusDot.RED -> R.drawable.bg_status_dot_red
+            },
+        )
+        val group = findViewById<MaterialButtonToggleGroup>(R.id.modeGroup)
+        val want =
+            when (Prefs.forceMode(this)) {
+                "direct" -> R.id.modeDirect
+                "wlp" -> R.id.modeWlp
+                else -> R.id.modeAuto
+            }
+        if (group.checkedButtonId != want) {
+            bindingUi = true
+            group.check(want)
+            bindingUi = false
+        }
+        val lines = OrchestratorService.logSnapshot()
+        if (lines.size != lastLogCount) {
+            lastLogCount = lines.size
+            val logView = findViewById<TextView>(R.id.logView)
+            logView.text = lines.joinToString("\n")
+            findViewById<ScrollView>(R.id.logScroll).post {
+                findViewById<ScrollView>(R.id.logScroll).fullScroll(View.FOCUS_DOWN)
+            }
+        }
+    }
+
     private fun ensureVpnThen(block: () -> Unit) {
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
@@ -97,10 +121,4 @@ class MainActivity : AppCompatActivity() {
             block()
         }
     }
-
-    private fun actionButton(label: String, onClick: () -> Unit): Button =
-        Button(this).apply {
-            text = label
-            setOnClickListener { onClick() }
-        }
 }

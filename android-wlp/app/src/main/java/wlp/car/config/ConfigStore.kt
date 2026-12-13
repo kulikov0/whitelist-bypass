@@ -31,7 +31,24 @@ class ConfigStore(
     private val cacheConf get() = File(cacheDir, "client.conf")
     private val cacheRoutes get() = File(cacheDir, "proxy-routes.txt")
 
-    suspend fun resolve(): ResolvedConfig {
+    fun local(): ResolvedConfig? {
+        val cachedConf = cacheConf.takeIf { it.isFile }?.readText()
+        val cachedRoutes = cacheRoutes.takeIf { it.isFile }?.readText()
+        if (!cachedConf.isNullOrBlank() && !cachedRoutes.isNullOrBlank()) {
+            return ResolvedConfig(cachedConf, cachedRoutes, ConfigSource.CACHE)
+        }
+        val bundledConf = assets.read("bundled/client.conf")
+        val bundledRoutes = assets.read("bundled/proxy-routes.txt")
+        if (!bundledConf.isNullOrBlank() && !bundledRoutes.isNullOrBlank()) {
+            return ResolvedConfig(bundledConf, bundledRoutes, ConfigSource.BUNDLE)
+        }
+        return null
+    }
+
+    suspend fun resolve(preferLocal: Boolean = false): ResolvedConfig {
+        if (preferLocal) {
+            local()?.let { return it }
+        }
         val hubConf = hub.fetchText(confUrl)
         val hubRoutes = hub.fetchText(routesUrl)
         if (!hubConf.isNullOrBlank() && !hubRoutes.isNullOrBlank()) {
@@ -40,19 +57,6 @@ class ConfigStore(
             cacheRoutes.writeText(hubRoutes)
             return ResolvedConfig(hubConf, hubRoutes, ConfigSource.HUB)
         }
-
-        val cachedConf = cacheConf.takeIf { it.isFile }?.readText()
-        val cachedRoutes = cacheRoutes.takeIf { it.isFile }?.readText()
-        if (!cachedConf.isNullOrBlank() && !cachedRoutes.isNullOrBlank()) {
-            return ResolvedConfig(cachedConf, cachedRoutes, ConfigSource.CACHE)
-        }
-
-        val bundledConf = assets.read("bundled/client.conf")
-        val bundledRoutes = assets.read("bundled/proxy-routes.txt")
-        if (!bundledConf.isNullOrBlank() && !bundledRoutes.isNullOrBlank()) {
-            return ResolvedConfig(bundledConf, bundledRoutes, ConfigSource.BUNDLE)
-        }
-
-        throw IllegalStateException("no config")
+        return local() ?: throw IllegalStateException("no config")
     }
 }

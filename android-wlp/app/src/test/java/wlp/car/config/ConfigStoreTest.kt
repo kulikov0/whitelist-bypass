@@ -43,6 +43,21 @@ class ConfigStoreTest {
     }
 
     @Test
+    fun preferLocalSkipsHubSoTunnelCanStartOnWhitelist() = runBlocking {
+        val hub = CountingHub()
+        val store = ConfigStore(
+            hub,
+            tmp.newFolder("cache-local"),
+            FakeAssets("CONF_BUNDLE", "ROUTES_BUNDLE"),
+            "admin-car",
+        )
+        val r = store.resolve(preferLocal = true)
+        assertEquals(ConfigSource.BUNDLE, r.source)
+        assertEquals("CONF_BUNDLE", r.clientConf)
+        assertEquals(0, hub.calls)
+    }
+
+    @Test
     fun bundleWhenNoHubNoCache() = runBlocking {
         val store = ConfigStore(
             FakeHub(emptyMap()),
@@ -59,6 +74,14 @@ class ConfigStoreTest {
 
 private class FakeHub(private val map: Map<String, String>) : HubClient {
     override fun fetchText(url: String): String? = map[url]
+}
+
+private class CountingHub : HubClient {
+    var calls = 0
+    override fun fetchText(url: String): String? {
+        calls += 1
+        return null
+    }
 }
 
 private class FakeAssets(

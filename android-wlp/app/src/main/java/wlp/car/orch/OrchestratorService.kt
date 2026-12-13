@@ -31,7 +31,9 @@ import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
 import wlp.car.hub.VpnPreferUrlOpener
 import wlp.car.net.Reachability
+import wlp.car.direct.DirectVpnService
 import wlp.car.prefs.Prefs
+import wlp.car.ui.StatusCopy
 import wlp.car.wlp.WlpEngine
 
 class OrchestratorService : Service() {
@@ -115,21 +117,33 @@ class OrchestratorService : Service() {
     }
 
     private suspend fun runLoop() {
+        val store = configStore()
+        var first = true
         while (scope.isActive) {
-            val conf = resolveConfig()
+            val conf =
+                try {
+                    store.resolve(preferLocal = first)
+                } catch (t: Exception) {
+                    appendLog("config: ${t.message}")
+                    lastError = t.message ?: "no config"
+                    store.local() ?: throw t
+                }
+            first = false
             lastConfig = conf
             lastSource = conf.source
             source = conf.source
             val force = Prefs.forceMode(this)
+            appendLog("tick source=${conf.source.name.lowercase()} force=${force.ifBlank { "auto" }}")
             val mode = machine.tick(conf, force)
             status = mode
-            detail =
-                buildString {
-                    if (force.isNotBlank()) {
-                        append("force=")
-                        append(force)
-                    }
-                }
+            if (mode == Mode.OFFLINE) {
+                val tunErr = DirectVpnService.lastError()
+                if (!tunErr.isNullOrBlank()) lastError = tunErr
+            } else if (mode == Mode.DIRECT || mode == Mode.WLP) {
+                lastError = ""
+            }
+            detail = StatusCopy.of(mode, conf.source, force, lastError).reason
+            appendLog("mode=${mode.name.lowercase()} ${detail}")
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(mode))
             val waitMs = if (mode == Mode.WLP) 15_000L else 30_000L
@@ -137,7 +151,7 @@ class OrchestratorService : Service() {
         }
     }
 
-    private suspend fun resolveConfig(): ResolvedConfig {
+    private fun configStore(): ConfigStore {
         val cache = File(filesDir, "config-cache")
         val assets = AssetReader { name ->
             try {
@@ -146,21 +160,7 @@ class OrchestratorService : Service() {
                 null
             }
         }
-        val store = ConfigStore(HttpHubClient(VpnPreferUrlOpener(this)), cache, assets, Prefs.slug(this))
-        return try {
-            store.resolve()
-        } catch (_: Exception) {
-            ResolvedConfig(
-                clientConf = """
-                    [Proxy]
-                    NodeA = vless,127.0.0.1,9,password=x,encryption=none,tls=true
-                    [Proxy Group]
-                    PROXY = fallback, NodeA, interval=300, timeout=5
-                """.trimIndent(),
-                proxyRoutes = "# empty\n",
-                source = ConfigSource.BUNDLE,
-            )
-        }
+        return ConfigStore(HttpHubClient(VpnPreferUrlOpener(this)), cache, assets, Prefs.slug(this))
     }
 
     private fun ensureChannel() {
@@ -180,7 +180,9 @@ class OrchestratorService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
-            .setContentText("mode=${mode.name.lowercase()} source=${source.name.lowercase()}")
+            .setContentText(
+                "mode=${mode.name.lowercase()} source=${source.name.lowercase()} force=${Prefs.forceMode(this).ifBlank { "auto" }}",
+            )
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(open)
             .setOngoing(true)
@@ -204,6 +206,23 @@ class OrchestratorService : Service() {
 
         @Volatile
         var detail: String = ""
+
+        @Volatile
+        var lastError: String = ""
+
+        private val logLock = Any()
+        private val logBuf = ArrayDeque<String>()
+
+        fun logSnapshot(): List<String> = synchronized(logLock) { logBuf.toList() }
+
+        fun appendLog(line: String) {
+            val stamped = "${System.currentTimeMillis() % 100000}: $line"
+            synchronized(logLock) {
+                logBuf.addLast(stamped)
+                while (logBuf.size > 400) logBuf.removeFirst()
+            }
+            android.util.Log.i("WlpOrch", line)
+        }
 
         fun start(context: Context) {
             val intent = Intent(context, OrchestratorService::class.java)

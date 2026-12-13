@@ -11,5 +11,7 @@
     <color name="hair_strong">#290D0D0C</color>
     <color name="panel_bg">#FFFFFFFF</color>
     <color name="panel_2">#FFF9F8F4</color>
-    <color name="surface_bg">#FFFFFFFF</color>
+    <color name="surface_bg">#FFF2F2F7</color>
+    <color name="system_blue">#FF0A84FF</color>
+    <color name="system_green">#FF34C759</color>
 </resources>
