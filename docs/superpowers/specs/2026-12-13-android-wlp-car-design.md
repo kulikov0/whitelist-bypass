@@ -24,6 +24,7 @@ Default path is Direct VPN with the same hub client artifact used by Shadowrocke
 | Default mode | Direct. Return to Direct when the server is reachable again |
 | Privileges | Root or system app: silent VpnService, boot start, no consent dialogs |
 | First ship | Full loop: boot, Direct, fail to WLP, recover to Direct |
+| Bundled config | APK ships with the latest hub client config and proxy-routes at build time |
 
 ## Modes
 
@@ -31,7 +32,7 @@ Default path is Direct VPN with the same hub client artifact used by Shadowrocke
 
 RKN-style blocks only. The head unit can reach the VPN server.
 
-1. Load hub client config for the car slug.  
+1. Load client config: hub fetch, else disk cache, else APK bundle.  
 2. Start Direct tunnel with rules from that config.  
 3. Stay while the tunnel reports connected to the server.
 
@@ -49,11 +50,11 @@ Operator whitelist. The VPN server is unreachable directly. VK stays reachable.
 Foreground service. Starts on `BOOT_COMPLETED` and when connectivity returns.
 
 ```
-network up
-  → fetch or use cached hub config
+network up (or boot with no network)
+  → load config: fresh from hub if reachable, else last cache, else bundled in APK
   → try Direct (handshake to server)
   → success: mode = Direct
-  → fail: mode = WLP (call + proxy-routes)
+  → fail: mode = WLP (call + bundled or cached proxy-routes)
 while mode = WLP:
   → probe VPN server outside the call tunnel
   → reachable: stop WLP, start Direct
@@ -62,6 +63,15 @@ while mode = Direct:
 ```
 
 Probe and handshake mean: TCP/TLS or the protocol in the config reaches the server endpoint and the engine reports connected. Raising an empty VpnService interface is not success.
+
+### Bundled assets
+
+The APK includes the latest known hub artifacts at build time:
+
+- Direct client config for the car slug (default: Shadowrocket `.conf`)
+- `proxy-routes.txt`
+
+Priority at runtime: hub fetch → on-disk cache from a previous successful fetch → bundled assets. Fresh install with hub unreachable still has rules in the APK and can attempt Direct. WLP still needs a call link; routes themselves come from cache or the bundle. Release build pulls the latest files from the hub into `android-wlp` assets before packaging.
 
 While in WLP, Reachability must not send the probe through the call tunnel. Bind the probe to the physical network or exclude the server address from the WLP tunnel the same way iOS keeps the join path on the normal network until routes apply.
 
@@ -82,17 +92,17 @@ New module: `android-wlp/`.
 | Module | Does | Does not |
 |---|---|---|
 | `OrchestratorService` | Boot, mode selection, switch, retries | Parse config, VK join |
-| `DirectVpnEngine` | Fetch/cache hub config, run Direct tunnel, emit connected/failed | Calls, proxy-routes |
-| `WlpEngine` | `/exit/call`, headless join, load proxy-routes, split TUN | Direct VLESS/HY2 |
+| `DirectVpnEngine` | Resolve config (hub / cache / bundle), run Direct tunnel, emit connected/failed | Calls, proxy-routes |
+| `WlpEngine` | `/exit/call`, headless join, load proxy-routes (hub / cache / bundle), split TUN | Direct VLESS/HY2 |
 | `Reachability` | Probe host:port from config outside WLP tunnel | Choose mode |
-| `HubClient` | Hub URLs for config, routes, call | UI |
+| `HubClient` | Hub URLs for config, routes, call; write disk cache after fetch | UI |
 | UI | Status, log, manual override Direct/WLP, slug | Own the tunnel |
 
 Reuse Go AAR / headless / tun2socks from the joiner tree. Do not change the phone `android-app` product behavior.
 
 ### Direct engine note
 
-First ship uses one existing hub artifact for the car client. Default assumption: Shadowrocket `.conf` at `/network/clients/<slug>.conf`. The implementation plan pins the real URL and format after checking what the hub publishes for that slug. No new hub API in this spec.
+First ship uses one existing hub artifact for the car client. Default assumption: Shadowrocket `.conf` at `/network/clients/<slug>.conf`. The implementation plan pins the real URL and format after checking what the hub publishes for that slug. The same file is copied into the APK assets at release build. No new hub API in this spec.
 
 ## UI
 
@@ -125,15 +135,17 @@ Debug overrides stay available: reconnect, force Direct, force WLP.
 Unit, no device:
 
 - Mode machine: Direct ok, Direct fail → WLP, WLP + server reachable → Direct  
+- Config resolve order: hub → cache → bundle  
 - Parse server endpoint from hub config  
 - Reachability mock: reachable / timeout  
 
 On head unit or rooted emulator:
 
+- Fresh install, hub blocked, bundled config present → Direct still attempts with bundled rules  
 - Boot → Direct when server reachable  
-- Block server → WLP with proxy-routes  
+- Block server → WLP with proxy-routes from bundle/cache  
 - Unblock server → back to Direct without taps  
 
 ## Success
 
-After install as system/root app and one-time hub slug/config bind, powering the head unit yields a working path without user action: Direct when the VPN server answers, WLP when it does not, and return to Direct when the operator whitelist lifts.
+After install as system/root app, powering the head unit yields a working path without user action: rules exist even before the first hub fetch, Direct when the VPN server answers, WLP when it does not, and return to Direct when the operator whitelist lifts.
