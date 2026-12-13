@@ -59,6 +59,31 @@ class ModeMachineTest {
         assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
         assertEquals(1, wlp.stops)
     }
+
+    @Test
+    fun forceWlpLeavesDirectEvenWhenProbeOk() = runBlocking {
+        val direct = FakeDirect(ok = true)
+        val wlp = FakeWlp(ok = true)
+        val m = ModeMachine(direct, wlp, FakeProbe(true))
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
+        assertEquals(Mode.WLP, m.tick(bundleConfig(), force = "wlp"))
+        assertEquals(1, wlp.starts)
+        assertEquals(1, direct.stops)
+        assertEquals(Mode.WLP, m.tick(bundleConfig(), force = "wlp"))
+        assertEquals(1, wlp.starts)
+    }
+
+    @Test
+    fun forceDirectStaysEvenWhenProbeFails() = runBlocking {
+        val direct = FakeDirect(ok = true)
+        val wlp = FakeWlp(ok = true)
+        val probe = FakeProbe(true)
+        val m = ModeMachine(direct, wlp, probe)
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
+        probe.reachable = false
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig(), force = "direct"))
+        assertEquals(0, wlp.starts)
+    }
 }
 
 private class FakeDirect(
@@ -67,12 +92,15 @@ private class FakeDirect(
 ) : DirectPort {
     private val queue = results ?: mutableListOf(ok)
     var starts = 0
+    var stops = 0
     override suspend fun start(conf: String): Boolean {
         starts += 1
         return if (queue.isEmpty()) ok else queue.removeAt(0)
     }
 
-    override suspend fun stop() {}
+    override suspend fun stop() {
+        stops += 1
+    }
 }
 
 private class FakeWlp(private val ok: Boolean = true) : WlpPort {

@@ -27,9 +27,10 @@ class MainActivity : AppCompatActivity() {
                         append('\n')
                         append("source=")
                         append(OrchestratorService.source.name.lowercase())
-                        if (OrchestratorService.detail.isNotBlank()) {
+                        val extra = OrchestratorService.detail
+                        if (extra.isNotBlank() && extra != "source=${OrchestratorService.source.name.lowercase()}") {
                             append('\n')
-                            append(OrchestratorService.detail)
+                            append(extra)
                         }
                     }
                 handler.postDelayed(this, 1000)

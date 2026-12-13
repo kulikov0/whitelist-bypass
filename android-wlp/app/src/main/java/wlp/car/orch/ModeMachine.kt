@@ -11,7 +11,16 @@ class ModeMachine(
     var mode: Mode = Mode.OFFLINE
         private set
 
-    suspend fun tick(conf: ResolvedConfig): Mode {
+    fun reset() {
+        mode = Mode.OFFLINE
+    }
+
+    suspend fun tick(conf: ResolvedConfig, force: String = ""): Mode {
+        when (force) {
+            "wlp" -> return ensureWlp(conf)
+            "direct" -> return ensureDirect(conf)
+        }
+
         val endpoints = ShadowrocketConf.parse(conf.clientConf).primaryEndpoints()
 
         when (mode) {
@@ -19,43 +28,49 @@ class ModeMachine(
                 if (probe.anyReachable(endpoints)) {
                     return mode
                 }
-                direct.stop()
-                mode = Mode.CONNECTING
-                if (wlp.start(conf.proxyRoutes)) {
-                    mode = Mode.WLP
-                } else {
-                    mode = Mode.OFFLINE
-                }
+                return ensureWlp(conf)
             }
             Mode.WLP -> {
                 if (probe.anyReachable(endpoints)) {
-                    wlp.stop()
-                    mode = Mode.CONNECTING
-                    if (direct.start(conf.clientConf)) {
-                        mode = Mode.DIRECT
-                    } else {
-                        direct.stop()
-                        if (wlp.start(conf.proxyRoutes)) {
-                            mode = Mode.WLP
-                        } else {
-                            mode = Mode.OFFLINE
-                        }
-                    }
+                    return ensureDirect(conf, fallbackWlp = true)
                 }
             }
             Mode.OFFLINE, Mode.CONNECTING -> {
-                mode = Mode.CONNECTING
-                if (direct.start(conf.clientConf)) {
-                    mode = Mode.DIRECT
-                } else {
-                    direct.stop()
-                    if (wlp.start(conf.proxyRoutes)) {
-                        mode = Mode.WLP
-                    } else {
-                        mode = Mode.OFFLINE
-                    }
-                }
+                return ensureDirect(conf, fallbackWlp = true)
             }
+        }
+        return mode
+    }
+
+    private suspend fun ensureWlp(conf: ResolvedConfig): Mode {
+        if (mode == Mode.WLP) return mode
+        if (mode == Mode.DIRECT) {
+            direct.stop()
+        }
+        mode = Mode.CONNECTING
+        if (wlp.start(conf.proxyRoutes)) {
+            mode = Mode.WLP
+        } else {
+            mode = Mode.OFFLINE
+        }
+        return mode
+    }
+
+    private suspend fun ensureDirect(conf: ResolvedConfig, fallbackWlp: Boolean = false): Mode {
+        if (mode == Mode.DIRECT) return mode
+        if (mode == Mode.WLP) {
+            wlp.stop()
+        }
+        mode = Mode.CONNECTING
+        if (direct.start(conf.clientConf)) {
+            mode = Mode.DIRECT
+            return mode
+        }
+        direct.stop()
+        if (fallbackWlp && wlp.start(conf.proxyRoutes)) {
+            mode = Mode.WLP
+        } else {
+            mode = Mode.OFFLINE
         }
         return mode
     }

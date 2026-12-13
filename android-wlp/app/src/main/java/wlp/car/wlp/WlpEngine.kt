@@ -5,6 +5,7 @@ import android.net.VpnService
 import android.util.Log
 import wlp.car.direct.LibboxGateway
 import wlp.car.direct.RealLibboxGateway
+import wlp.car.hub.VpnPreferUrlOpener
 import wlp.car.orch.WlpPort
 import wlp.car.prefs.Prefs
 
@@ -35,7 +36,10 @@ class WlpEngine(
         val slug = Prefs.slug(context)
         val link =
             try {
-                HubCallClient(subId = slug).create()
+                HubCallClient(
+                    subId = slug,
+                    transport = HttpHubCallTransport(opener = VpnPreferUrlOpener(context)),
+                ).create()
             } catch (t: Throwable) {
                 Log.e(TAG, "hub call failed: ${t.message}")
                 return false

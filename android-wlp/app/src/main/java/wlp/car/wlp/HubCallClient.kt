@@ -4,7 +4,6 @@ import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
-import java.net.URL
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.delay
 
@@ -98,10 +97,11 @@ class HubCallClient(
 
 class HttpHubCallTransport(
     private val endpoint: String = "https://ruserverhub.ru/exit/call",
+    private val opener: wlp.car.hub.UrlOpener = wlp.car.hub.DefaultUrlOpener,
 ) : HubCallTransport {
     override fun post(bodyJson: String): Pair<Int, String> {
         val conn =
-            (URL(endpoint).openConnection() as HttpURLConnection).apply {
+            opener.open(endpoint).apply {
                 requestMethod = "POST"
                 connectTimeout = 15_000
                 readTimeout = 15_000

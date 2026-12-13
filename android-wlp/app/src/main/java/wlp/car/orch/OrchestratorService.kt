@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -28,6 +29,7 @@ import wlp.car.config.ResolvedConfig
 import wlp.car.direct.DirectVpnEngine
 import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
+import wlp.car.hub.VpnPreferUrlOpener
 import wlp.car.net.Reachability
 import wlp.car.prefs.Prefs
 import wlp.car.wlp.WlpEngine
@@ -51,10 +53,7 @@ class OrchestratorService : Service() {
         val realDirect = DirectVpnEngine(gateway)
         directPort =
             object : DirectPort {
-                override suspend fun start(conf: String): Boolean {
-                    if (Prefs.forceMode(this@OrchestratorService) == "wlp") return false
-                    return realDirect.start(conf)
-                }
+                override suspend fun start(conf: String): Boolean = realDirect.start(conf)
 
                 override suspend fun stop() = realDirect.stop()
             }
@@ -73,10 +72,24 @@ class OrchestratorService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_RECONNECT -> Unit
-            ACTION_FORCE_DIRECT -> Prefs.setForceMode(this, "direct")
-            ACTION_FORCE_WLP -> Prefs.setForceMode(this, "wlp")
-            ACTION_CLEAR_FORCE -> Prefs.setForceMode(this, "")
+            ACTION_RECONNECT,
+            ACTION_FORCE_DIRECT,
+            ACTION_FORCE_WLP,
+            ACTION_CLEAR_FORCE,
+            -> {
+                when (intent.action) {
+                    ACTION_FORCE_DIRECT -> Prefs.setForceMode(this, "direct")
+                    ACTION_FORCE_WLP -> Prefs.setForceMode(this, "wlp")
+                    ACTION_CLEAR_FORCE -> Prefs.setForceMode(this, "")
+                    ACTION_RECONNECT -> machine.reset()
+                }
+                val previous = loopJob
+                loopJob =
+                    scope.launch {
+                        previous?.cancelAndJoin()
+                        runLoop()
+                    }
+            }
         }
         startForeground(NOTIFICATION_ID, buildNotification(machine.mode))
         if (loopJob?.isActive != true) {
@@ -107,9 +120,16 @@ class OrchestratorService : Service() {
             lastConfig = conf
             lastSource = conf.source
             source = conf.source
-            val mode = machine.tick(conf)
+            val force = Prefs.forceMode(this)
+            val mode = machine.tick(conf, force)
             status = mode
-            detail = "source=${conf.source.name.lowercase()}"
+            detail =
+                buildString {
+                    if (force.isNotBlank()) {
+                        append("force=")
+                        append(force)
+                    }
+                }
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(mode))
             val waitMs = if (mode == Mode.WLP) 15_000L else 30_000L
@@ -126,7 +146,7 @@ class OrchestratorService : Service() {
                 null
             }
         }
-        val store = ConfigStore(HttpHubClient(), cache, assets, Prefs.slug(this))
+        val store = ConfigStore(HttpHubClient(VpnPreferUrlOpener(this)), cache, assets, Prefs.slug(this))
         return try {
             store.resolve()
         } catch (_: Exception) {

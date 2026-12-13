@@ -61,17 +61,7 @@ class HeadlessJoiner(
                         Log.d(TAG, line)
                         when {
                             line.startsWith("RESOLVE:") -> {
-                                val host = line.removePrefix("RESOLVE:")
-                                val ip =
-                                    try {
-                                        val all = InetAddress.getAllByName(host)
-                                        (all.firstOrNull { it is Inet4Address } ?: all.first())
-                                            .hostAddress
-                                            .orEmpty()
-                                    } catch (_: Exception) {
-                                        ""
-                                    }
-                                writeStdin(ip)
+                                writeStdin(resolveHost(line.removePrefix("RESOLVE:")))
                             }
                             line.startsWith("STATUS:") -> {
                                 val status = line.removePrefix("STATUS:")
@@ -79,8 +69,8 @@ class HeadlessJoiner(
                                     status == "READY" -> {
                                         val escaped = HubCallClient.escapeJson(joinLink)
                                         val params =
-                                            """{"joinLink":"$escaped","displayName":"WLP","vp8Fps":5,"vp8Batch":1,"dualTrack":false,"reliable":false}"""
-                                        writeStdin("JOIN:$params")
+                                            """{"joinLink":"$escaped","displayName":"WLP","tunnelMode":"video","vp8Fps":5,"vp8Batch":1,"reliable":false}"""
+                                        writeStdin("AUTH:$params")
                                     }
                                     status == "TUNNEL_CONNECTED" -> {
                                         connected.set(true)
@@ -120,6 +110,21 @@ class HeadlessJoiner(
         connected.set(false)
     }
 
+    companion object {
+        private const val TAG = "HeadlessJoiner"
+
+        fun resolveHost(host: String): String {
+            val name = host.trim()
+            if (name.isEmpty()) return ""
+            return try {
+                val all = InetAddress.getAllByName(name)
+                (all.firstOrNull { it is Inet4Address } ?: all.first()).hostAddress.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+    }
+
     private fun writeStdin(line: String) {
         try {
             stdin?.write(line)
@@ -128,9 +133,5 @@ class HeadlessJoiner(
         } catch (t: Throwable) {
             Log.w(TAG, "stdin write failed: ${t.message}")
         }
-    }
-
-    companion object {
-        private const val TAG = "HeadlessJoiner"
     }
 }
