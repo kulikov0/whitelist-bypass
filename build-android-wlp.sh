@@ -11,6 +11,11 @@ fi
 
 [ -f "./gradlew" ] || { echo "gradlew not found"; exit 1; }
 
+if [ ! -f local.properties ]; then
+  SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+  printf 'sdk.dir=%s\n' "$SDK" > local.properties
+fi
+
 echo "Building debug APK with JAVA_HOME=$JAVA_HOME..."
 ./gradlew assembleDebug 2>&1 | tail -40
 
