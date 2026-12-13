@@ -37,6 +37,8 @@ class OrchestratorService : Service() {
     private var loopJob: Job? = null
 
     private lateinit var machine: ModeMachine
+    private lateinit var directPort: DirectPort
+    private lateinit var wlpPort: WlpPort
     private var lastConfig: ResolvedConfig? = null
     private var lastSource: ConfigSource = ConfigSource.BUNDLE
 
@@ -45,9 +47,19 @@ class OrchestratorService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        val direct = DirectVpnEngine(RealLibboxGateway(applicationContext))
-        val wlp = WlpEngine(applicationContext)
-        machine = ModeMachine(direct, wlp, Reachability.forContext(applicationContext))
+        val gateway = RealLibboxGateway(applicationContext)
+        val realDirect = DirectVpnEngine(gateway)
+        directPort =
+            object : DirectPort {
+                override suspend fun start(conf: String): Boolean {
+                    if (Prefs.forceMode(this@OrchestratorService) == "wlp") return false
+                    return realDirect.start(conf)
+                }
+
+                override suspend fun stop() = realDirect.stop()
+            }
+        wlpPort = WlpEngine(applicationContext, gateway)
+        machine = ModeMachine(directPort, wlpPort, Reachability.forContext(applicationContext))
         status = machine.mode
         source = lastSource
     }
@@ -56,20 +68,15 @@ class OrchestratorService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 loopJob?.cancel()
+                scope.launch { runCatching { shutdownEngines() } }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_RECONNECT -> Unit
             ACTION_FORCE_DIRECT -> Prefs.setForceMode(this, "direct")
-            ACTION_FORCE_WLP -> {
-                Prefs.setForceMode(this, "wlp")
-                Prefs.setFakeDirectOk(this, false)
-            }
-            ACTION_CLEAR_FORCE -> {
-                Prefs.setForceMode(this, "")
-                Prefs.setFakeDirectOk(this, true)
-            }
+            ACTION_FORCE_WLP -> Prefs.setForceMode(this, "wlp")
+            ACTION_CLEAR_FORCE -> Prefs.setForceMode(this, "")
         }
         startForeground(NOTIFICATION_ID, buildNotification(machine.mode))
         if (loopJob?.isActive != true) {
@@ -80,8 +87,18 @@ class OrchestratorService : Service() {
 
     override fun onDestroy() {
         loopJob?.cancel()
+        runCatching {
+            kotlinx.coroutines.runBlocking {
+                shutdownEngines()
+            }
+        }
         scope.cancel()
         super.onDestroy()
+    }
+
+    private suspend fun shutdownEngines() {
+        runCatching { wlpPort.stop() }
+        runCatching { directPort.stop() }
     }
 
     private suspend fun runLoop() {
@@ -90,10 +107,6 @@ class OrchestratorService : Service() {
             lastConfig = conf
             lastSource = conf.source
             source = conf.source
-            when (Prefs.forceMode(this)) {
-                "direct" -> Prefs.setFakeDirectOk(this, true)
-                "wlp" -> Prefs.setFakeDirectOk(this, false)
-            }
             val mode = machine.tick(conf)
             status = mode
             detail = "source=${conf.source.name.lowercase()}"

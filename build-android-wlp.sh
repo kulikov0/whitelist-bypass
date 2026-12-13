@@ -41,7 +41,7 @@ echo "Building $BUILD_TYPE APK with JAVA_HOME=$JAVA_HOME..."
 if [ "$BUILD_TYPE" = "release" ]; then
   ./gradlew assembleRelease 2>&1 | tail -40
   APK="app/build/outputs/apk/release/app-release.apk"
-  OUT_NAME="wlp-car-release.apk"
+  OUT_NAME="wlp-car.apk"
 else
   ./gradlew assembleDebug 2>&1 | tail -40
   APK="app/build/outputs/apk/debug/app-debug.apk"
