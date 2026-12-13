@@ -23,10 +23,23 @@ class ModeMachineTest {
     fun directSuccessStaysDirect() = runBlocking {
         val direct = FakeDirect(ok = true)
         val wlp = FakeWlp()
-        val m = ModeMachine(direct, wlp, FakeProbe(false))
+        val m = ModeMachine(direct, wlp, FakeProbe(true))
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
         assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
         assertEquals(1, direct.starts)
         assertEquals(0, wlp.starts)
+    }
+
+    @Test
+    fun directDropsToWlpWhenProbeFails() = runBlocking {
+        val direct = FakeDirect(ok = true)
+        val wlp = FakeWlp(ok = true)
+        val probe = FakeProbe(true)
+        val m = ModeMachine(direct, wlp, probe)
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
+        probe.reachable = false
+        assertEquals(Mode.WLP, m.tick(bundleConfig()))
+        assertEquals(1, wlp.starts)
     }
 
     @Test

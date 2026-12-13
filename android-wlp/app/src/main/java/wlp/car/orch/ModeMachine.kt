@@ -15,6 +15,18 @@ class ModeMachine(
         val endpoints = ShadowrocketConf.parse(conf.clientConf).primaryEndpoints()
 
         when (mode) {
+            Mode.DIRECT -> {
+                if (probe.anyReachable(endpoints)) {
+                    return mode
+                }
+                direct.stop()
+                mode = Mode.CONNECTING
+                if (wlp.start(conf.proxyRoutes)) {
+                    mode = Mode.WLP
+                } else {
+                    mode = Mode.OFFLINE
+                }
+            }
             Mode.WLP -> {
                 if (probe.anyReachable(endpoints)) {
                     wlp.stop()
@@ -31,7 +43,7 @@ class ModeMachine(
                     }
                 }
             }
-            Mode.OFFLINE, Mode.CONNECTING, Mode.DIRECT -> {
+            Mode.OFFLINE, Mode.CONNECTING -> {
                 mode = Mode.CONNECTING
                 if (direct.start(conf.clientConf)) {
                     mode = Mode.DIRECT
