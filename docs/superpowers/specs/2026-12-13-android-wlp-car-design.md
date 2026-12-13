@@ -116,7 +116,7 @@ Debug overrides stay available: reconnect, force Direct, force WLP.
 
 | Case | Behavior |
 |---|---|
-| No network | Wait for connectivity |
+| No network | Wait for connectivity; keep bundled/cached rules ready |
 | Hub config fetch fails | Use last good cache; if none, show Offline and retry |
 | Direct handshake fails | Switch to WLP |
 | `/exit/call` 404 / 409 / timeout | Retry with backoff, show status, no dialogs |
