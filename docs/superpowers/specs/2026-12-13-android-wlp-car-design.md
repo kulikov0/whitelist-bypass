@@ -1,7 +1,7 @@
 # Android WLP for car head unit
 
 **Date:** 2026-12-13  
-**Status:** draft for review  
+**Status:** approved  
 **Repo:** `call-proxy-ios`  
 **Product name:** WLP  
 **Reference:** iOS app `ios-vpn-app` (display name WLP)
