@@ -25,6 +25,8 @@ import wlp.car.config.AssetReader
 import wlp.car.config.ConfigSource
 import wlp.car.config.ConfigStore
 import wlp.car.config.ResolvedConfig
+import wlp.car.direct.DirectVpnEngine
+import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
 import wlp.car.net.Reachability
 import wlp.car.prefs.Prefs
@@ -42,7 +44,7 @@ class OrchestratorService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        val direct = DebugDirectPort { Prefs.fakeDirectOk(this) }
+        val direct = DirectVpnEngine(RealLibboxGateway(applicationContext))
         val wlp = DebugWlpPort()
         machine = ModeMachine(direct, wlp, Reachability())
         status = machine.mode
@@ -187,13 +189,6 @@ class OrchestratorService : Service() {
             }
         }
     }
-}
-
-private class DebugDirectPort(
-    private val ok: () -> Boolean,
-) : DirectPort {
-    override suspend fun start(conf: String): Boolean = ok()
-    override suspend fun stop() {}
 }
 
 private class DebugWlpPort : WlpPort {

@@ -38,6 +38,19 @@
                 android:value="car network orchestrator" />
         </service>
 
+        <service
+            android:name=".direct.DirectVpnService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="car direct vpn tunnel" />
+        </service>
+
         <receiver
             android:name=".orch.BootReceiver"
             android:exported="true">

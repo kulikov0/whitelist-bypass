@@ -16,14 +16,42 @@ if [ ! -f local.properties ]; then
   printf 'sdk.dir=%s\n' "$SDK" > local.properties
 fi
 
-echo "Building debug APK with JAVA_HOME=$JAVA_HOME..."
-./gradlew assembleDebug 2>&1 | tail -40
+BUILD_TYPE="${1:-debug}"
+case "$BUILD_TYPE" in
+  debug|release) ;;
+  *)
+    echo "usage: $0 [debug|release]" >&2
+    exit 1
+    ;;
+esac
 
-APK="app/build/outputs/apk/debug/app-debug.apk"
+if [ "$BUILD_TYPE" = "release" ] || [ "${WLP_BUNDLE:-}" = "1" ]; then
+  "$ROOT/android-wlp/scripts/bundle-hub-assets.sh"
+elif [ ! -f app/src/main/assets/bundled/client.conf ]; then
+  echo "no bundled client.conf; set WLP_BUNDLE=1 or build release after hub client exists" >&2
+  exit 1
+fi
+
+if [ ! -f app/libs/libbox-1.14.9.aar ]; then
+  echo "missing app/libs/libbox-1.14.9.aar — run android-wlp/scripts/fetch-libbox.sh" >&2
+  exit 1
+fi
+
+echo "Building $BUILD_TYPE APK with JAVA_HOME=$JAVA_HOME..."
+if [ "$BUILD_TYPE" = "release" ]; then
+  ./gradlew assembleRelease 2>&1 | tail -40
+  APK="app/build/outputs/apk/release/app-release.apk"
+  OUT_NAME="wlp-car-release.apk"
+else
+  ./gradlew assembleDebug 2>&1 | tail -40
+  APK="app/build/outputs/apk/debug/app-debug.apk"
+  OUT_NAME="wlp-car-debug.apk"
+fi
+
 if [ -f "$APK" ]; then
     mkdir -p "$ROOT/prebuilts"
-    cp "$APK" "$ROOT/prebuilts/wlp-car-debug.apk"
-    echo "APK ready: prebuilts/wlp-car-debug.apk ($(du -h "$ROOT/prebuilts/wlp-car-debug.apk" | cut -f1))"
+    cp "$APK" "$ROOT/prebuilts/$OUT_NAME"
+    echo "APK ready: prebuilts/$OUT_NAME ($(du -h "$ROOT/prebuilts/$OUT_NAME" | cut -f1))"
 else
     echo "Build failed, APK not found"
     exit 1
