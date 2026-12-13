@@ -1,0 +1,2 @@
+# proxy-routes placeholder
+DOMAIN-SUFFIX,example.com
