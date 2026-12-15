@@ -33,7 +33,9 @@ class MainActivity : AppCompatActivity() {
     private val vpnPermission =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == RESULT_OK) {
-                OrchestratorService.start(this)
+                if (Prefs.wlpEnabled(this)) {
+                    OrchestratorService.start(this)
+                }
             } else {
                 OrchestratorService.lastError = "vpn_permission_needed"
                 OrchestratorService.appendLog("vpn permission denied")
@@ -44,7 +46,26 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         findViewById<MaterialButton>(R.id.reconnect).setOnClickListener {
+            if (!Prefs.wlpEnabled(this)) return@setOnClickListener
             ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_RECONNECT) }
+        }
+        val masterSwitch = findViewById<MaterialSwitch>(R.id.wlpEnabledSwitch)
+        masterSwitch.isChecked = Prefs.wlpEnabled(this)
+        updateMasterHint(masterSwitch.isChecked)
+        applyControlsEnabled(masterSwitch.isChecked)
+        masterSwitch.setOnCheckedChangeListener { _, checked ->
+            if (bindingUi) return@setOnCheckedChangeListener
+            Prefs.setWlpEnabled(this, checked)
+            updateMasterHint(checked)
+            applyControlsEnabled(checked)
+            if (checked) {
+                OrchestratorService.appendLog("wlp_enabled=true")
+                ensureVpnThen { OrchestratorService.start(this) }
+            } else {
+                OrchestratorService.appendLog("wlp_enabled=false → stop")
+                OrchestratorService.send(this, OrchestratorService.ACTION_STOP)
+                Thread { TetherVpnShare.clear() }.start()
+            }
         }
         val shareSwitch = findViewById<MaterialSwitch>(R.id.shareVpnSwitch)
         shareSwitch.isChecked = Prefs.shareVpnToHotspot(this)
@@ -61,6 +82,7 @@ class MainActivity : AppCompatActivity() {
         val group = findViewById<MaterialButtonToggleGroup>(R.id.modeGroup)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
             if (bindingUi || !isChecked) return@addOnButtonCheckedListener
+            if (!Prefs.wlpEnabled(this)) return@addOnButtonCheckedListener
             when (checkedId) {
                 R.id.modeAuto ->
                     ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_CLEAR_FORCE) }
@@ -70,7 +92,9 @@ class MainActivity : AppCompatActivity() {
                     ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_FORCE_WLP) }
             }
         }
-        ensureVpnThen { OrchestratorService.start(this) }
+        if (Prefs.wlpEnabled(this)) {
+            ensureVpnThen { OrchestratorService.start(this) }
+        }
     }
 
     override fun onResume() {
@@ -84,26 +108,44 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindStatus() {
-        val copy =
-            StatusCopy.of(
-                OrchestratorService.status,
-                OrchestratorService.source,
-                Prefs.forceMode(this),
-                OrchestratorService.lastError,
+        val enabled = Prefs.wlpEnabled(this)
+        if (!enabled) {
+            findViewById<TextView>(R.id.headline).text = "Штатная сеть"
+            findViewById<TextView>(R.id.reason).text = "Обход выключен"
+            findViewById<TextView>(R.id.configValue).text = "—"
+            findViewById<TextView>(R.id.forceValue).text = "—"
+            findViewById<TextView>(R.id.errorValue).text = "—"
+            findViewById<View>(R.id.statusDot).setBackgroundResource(R.drawable.bg_status_dot_idle)
+        } else {
+            val copy =
+                StatusCopy.of(
+                    OrchestratorService.status,
+                    OrchestratorService.source,
+                    Prefs.forceMode(this),
+                    OrchestratorService.lastError,
+                )
+            findViewById<TextView>(R.id.headline).text = copy.headline
+            findViewById<TextView>(R.id.reason).text = copy.reason
+            findViewById<TextView>(R.id.configValue).text = copy.configLabel
+            findViewById<TextView>(R.id.forceValue).text = copy.forceLabel
+            findViewById<TextView>(R.id.errorValue).text = copy.errorLabel
+            findViewById<View>(R.id.statusDot).setBackgroundResource(
+                when (copy.dot) {
+                    StatusDot.GREEN -> R.drawable.bg_status_dot_green
+                    StatusDot.BLUE -> R.drawable.bg_status_dot_blue
+                    StatusDot.GRAY -> R.drawable.bg_status_dot_idle
+                    StatusDot.RED -> R.drawable.bg_status_dot_red
+                },
             )
-        findViewById<TextView>(R.id.headline).text = copy.headline
-        findViewById<TextView>(R.id.reason).text = copy.reason
-        findViewById<TextView>(R.id.configValue).text = copy.configLabel
-        findViewById<TextView>(R.id.forceValue).text = copy.forceLabel
-        findViewById<TextView>(R.id.errorValue).text = copy.errorLabel
-        findViewById<View>(R.id.statusDot).setBackgroundResource(
-            when (copy.dot) {
-                StatusDot.GREEN -> R.drawable.bg_status_dot_green
-                StatusDot.BLUE -> R.drawable.bg_status_dot_blue
-                StatusDot.GRAY -> R.drawable.bg_status_dot_idle
-                StatusDot.RED -> R.drawable.bg_status_dot_red
-            },
-        )
+        }
+        val masterSwitch = findViewById<MaterialSwitch>(R.id.wlpEnabledSwitch)
+        if (masterSwitch.isChecked != enabled) {
+            bindingUi = true
+            masterSwitch.isChecked = enabled
+            bindingUi = false
+        }
+        updateMasterHint(enabled)
+        applyControlsEnabled(enabled)
         val group = findViewById<MaterialButtonToggleGroup>(R.id.modeGroup)
         val want =
             when (Prefs.forceMode(this)) {
@@ -133,6 +175,24 @@ class MainActivity : AppCompatActivity() {
                 findViewById<ScrollView>(R.id.logScroll).fullScroll(View.FOCUS_DOWN)
             }
         }
+    }
+
+    private fun applyControlsEnabled(enabled: Boolean) {
+        findViewById<MaterialButton>(R.id.reconnect).isEnabled = enabled
+        findViewById<MaterialButtonToggleGroup>(R.id.modeGroup).isEnabled = enabled
+        findViewById<MaterialButton>(R.id.modeAuto).isEnabled = enabled
+        findViewById<MaterialButton>(R.id.modeDirect).isEnabled = enabled
+        findViewById<MaterialButton>(R.id.modeWlp).isEnabled = enabled
+        findViewById<MaterialSwitch>(R.id.shareVpnSwitch).isEnabled = enabled
+    }
+
+    private fun updateMasterHint(enabled: Boolean) {
+        findViewById<TextView>(R.id.wlpEnabledHint).text =
+            if (enabled) {
+                "Обход по правилам хаба"
+            } else {
+                "Штатная сеть, без туннеля"
+            }
     }
 
     private fun updateShareHint(share: Boolean) {
