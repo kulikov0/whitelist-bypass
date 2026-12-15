@@ -31,15 +31,30 @@ class ModeMachineTest {
     }
 
     @Test
-    fun directDropsToWlpWhenProbeFails() = runBlocking {
+    fun hotspotProbeFailKeepsDirectWhileTunUp() = runBlocking {
         val direct = FakeDirect(ok = true)
         val wlp = FakeWlp(ok = true)
         val probe = FakeProbe(true)
         val m = ModeMachine(direct, wlp, probe)
         assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
         probe.reachable = false
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
+        assertEquals(0, wlp.starts)
+        assertEquals(0, direct.stops)
+    }
+
+    @Test
+    fun deadDirectFallsToWlpWhenProbeFails() = runBlocking {
+        val direct = FakeDirect(results = mutableListOf(true, false))
+        val wlp = FakeWlp(ok = true)
+        val probe = FakeProbe(true)
+        val m = ModeMachine(direct, wlp, probe)
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig()))
+        direct.up = false
+        probe.reachable = false
         assertEquals(Mode.WLP, m.tick(bundleConfig()))
         assertEquals(1, wlp.starts)
+        assertEquals(2, direct.starts)
     }
 
     @Test
@@ -74,6 +89,16 @@ class ModeMachineTest {
     }
 
     @Test
+    fun forceWlpFallsBackToDirectWhenJoinFails() = runBlocking {
+        val direct = FakeDirect(ok = true)
+        val wlp = FakeWlp(ok = false)
+        val m = ModeMachine(direct, wlp, FakeProbe(false))
+        assertEquals(Mode.DIRECT, m.tick(bundleConfig(), force = "wlp"))
+        assertEquals(1, wlp.starts)
+        assertEquals(1, direct.starts)
+    }
+
+    @Test
     fun forceDirectStaysEvenWhenProbeFails() = runBlocking {
         val direct = FakeDirect(ok = true)
         val wlp = FakeWlp(ok = true)
@@ -93,14 +118,20 @@ private class FakeDirect(
     private val queue = results ?: mutableListOf(ok)
     var starts = 0
     var stops = 0
+    var up = false
     override suspend fun start(conf: String): Boolean {
         starts += 1
-        return if (queue.isEmpty()) ok else queue.removeAt(0)
+        val result = if (queue.isEmpty()) ok else queue.removeAt(0)
+        up = result
+        return result
     }
 
     override suspend fun stop() {
         stops += 1
+        up = false
     }
+
+    override fun isUp(): Boolean = up
 }
 
 private class FakeWlp(private val ok: Boolean = true) : WlpPort {

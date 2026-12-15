@@ -5,6 +5,7 @@ import wlp.car.config.ProxyEndpoint
 interface DirectPort {
     suspend fun start(conf: String): Boolean
     suspend fun stop()
+    fun isUp(): Boolean
 }
 
 interface WlpPort {

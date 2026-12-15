@@ -17,7 +17,8 @@ class ModeMachine(
 
     suspend fun tick(conf: ResolvedConfig, force: String = ""): Mode {
         when (force) {
-            "wlp" -> return ensureWlp(conf)
+            // VK 9005 / hub down: fall back to Direct (caller may clear force).
+            "wlp" -> return ensureWlp(conf, fallbackDirect = true)
             "direct" -> return ensureDirect(conf)
         }
 
@@ -25,10 +26,14 @@ class ModeMachine(
 
         when (mode) {
             Mode.DIRECT -> {
+                if (!direct.isUp()) {
+                    return ensureDirect(conf, fallbackWlp = true)
+                }
                 if (probe.anyReachable(endpoints)) {
                     return mode
                 }
-                return ensureWlp(conf)
+                // Hotspot / WAN flap: keep Direct while tun is up.
+                return mode
             }
             Mode.WLP -> {
                 if (probe.anyReachable(endpoints)) {
@@ -42,7 +47,7 @@ class ModeMachine(
         return mode
     }
 
-    private suspend fun ensureWlp(conf: ResolvedConfig): Mode {
+    private suspend fun ensureWlp(conf: ResolvedConfig, fallbackDirect: Boolean = false): Mode {
         if (mode == Mode.WLP) return mode
         if (mode == Mode.DIRECT) {
             direct.stop()
@@ -50,14 +55,21 @@ class ModeMachine(
         mode = Mode.CONNECTING
         if (wlp.start(conf.proxyRoutes)) {
             mode = Mode.WLP
-        } else {
-            mode = Mode.OFFLINE
+            return mode
         }
+        if (fallbackDirect && direct.start(conf.clientConf)) {
+            mode = Mode.DIRECT
+            return mode
+        }
+        if (fallbackDirect) {
+            direct.stop()
+        }
+        mode = Mode.OFFLINE
         return mode
     }
 
     private suspend fun ensureDirect(conf: ResolvedConfig, fallbackWlp: Boolean = false): Mode {
-        if (mode == Mode.DIRECT) return mode
+        if (mode == Mode.DIRECT && direct.isUp()) return mode
         if (mode == Mode.WLP) {
             wlp.stop()
         }

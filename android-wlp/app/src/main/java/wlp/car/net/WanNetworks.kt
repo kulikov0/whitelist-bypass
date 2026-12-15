@@ -6,6 +6,9 @@ import android.net.NetworkCapabilities
 import java.net.NetworkInterface
 
 object WanNetworks {
+    /** True when there is a non-AP upstream suitable for Direct/WLP. */
+    fun hasUsableWan(cm: ConnectivityManager): Boolean = pick(cm) != null
+
     fun pick(cm: ConnectivityManager): Pair<Network, WanCandidate>? {
         val scored = mutableListOf<Pair<Network, WanCandidate>>()
         for (network in cm.allNetworks) {

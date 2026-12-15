@@ -51,6 +51,13 @@ class WanNetworkTest {
         assertEquals("seth_lte8", WanNetwork.pick(listOf(wifi, cell))?.name)
     }
 
+    @Test
+    fun cellularBeatsWifiEvenIfCellNotValidated() {
+        val wifi = cand("wlan0", WanTransport.WIFI, validated = true)
+        val cell = cand("seth_lte8", WanTransport.CELLULAR, validated = false, hasInternet = true)
+        assertEquals("seth_lte8", WanNetwork.pick(listOf(wifi, cell))?.name)
+    }
+
     private fun cand(
         name: String,
         transport: WanTransport,

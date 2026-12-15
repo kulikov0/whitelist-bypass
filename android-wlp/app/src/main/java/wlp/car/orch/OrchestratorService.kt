@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
@@ -27,11 +28,12 @@ import wlp.car.config.ConfigSource
 import wlp.car.config.ConfigStore
 import wlp.car.config.ResolvedConfig
 import wlp.car.direct.DirectVpnEngine
+import wlp.car.direct.DirectVpnService
 import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
 import wlp.car.hub.VpnPreferUrlOpener
 import wlp.car.net.Reachability
-import wlp.car.direct.DirectVpnService
+import wlp.car.net.WanNetworks
 import wlp.car.prefs.Prefs
 import wlp.car.ui.StatusCopy
 import wlp.car.wlp.WlpEngine
@@ -58,6 +60,8 @@ class OrchestratorService : Service() {
                 override suspend fun start(conf: String): Boolean = realDirect.start(conf)
 
                 override suspend fun stop() = realDirect.stop()
+
+                override fun isUp(): Boolean = realDirect.isUp()
             }
         wlpPort = WlpEngine(applicationContext, gateway)
         machine = ModeMachine(directPort, wlpPort, Reachability.forContext(applicationContext))
@@ -120,6 +124,17 @@ class OrchestratorService : Service() {
         val store = configStore()
         var first = true
         while (scope.isActive) {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            if (!WanNetworks.hasUsableWan(cm)) {
+                status = Mode.OFFLINE
+                detail = "Нет сети для обхода"
+                lastError = ""
+                appendLog("wan gate: wait")
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.notify(NOTIFICATION_ID, buildNotification(Mode.OFFLINE))
+                delay(5_000L)
+                continue
+            }
             val conf =
                 try {
                     store.resolve(preferLocal = first)
@@ -132,10 +147,16 @@ class OrchestratorService : Service() {
             lastConfig = conf
             lastSource = conf.source
             source = conf.source
-            val force = Prefs.forceMode(this)
+            var force = Prefs.forceMode(this)
             appendLog("tick source=${conf.source.name.lowercase()} force=${force.ifBlank { "auto" }}")
             val mode = machine.tick(conf, force)
             status = mode
+            // Stuck "Звонок" + VK 9005 used to keep HU offline. Fall back sticks as Direct.
+            if (force == "wlp" && mode == Mode.DIRECT) {
+                Prefs.setForceMode(this, "")
+                force = ""
+                appendLog("force wlp failed → Direct, сброс принуждения")
+            }
             if (mode == Mode.OFFLINE) {
                 val tunErr = DirectVpnService.lastError()
                 if (!tunErr.isNullOrBlank()) lastError = tunErr
