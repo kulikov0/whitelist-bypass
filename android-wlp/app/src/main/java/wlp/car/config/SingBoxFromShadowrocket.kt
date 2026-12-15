@@ -25,7 +25,19 @@ object SingBoxFromShadowrocket {
         outbounds += obj("type" to str("block"), "tag" to str("block"))
 
         val routeRules = mutableListOf<String>()
+        // Hub is blocked on RU carrier DIRECT; always fetch config via PROXY.
+        routeRules +=
+            obj(
+                "domain_suffix" to arr(listOf(str("ruserverhub.ru"))),
+                "outbound" to str("proxy"),
+            )
+        var finalOutbound = "direct"
         for (line in ruleLines) {
+            val parts = line.split(',').map { it.trim() }
+            if (parts.firstOrNull()?.uppercase() == "FINAL" && parts.size >= 2) {
+                finalOutbound = outboundTagFor(parts[1])
+                continue
+            }
             ruleToSingBox(line)?.let { routeRules += it }
         }
         routeRules += obj("protocol" to str("dns"), "action" to str("hijack-dns"))
@@ -59,7 +71,7 @@ object SingBoxFromShadowrocket {
             "outbounds" to arr(outbounds),
             "route" to obj(
                 "rules" to arr(routeRules),
-                "final" to str("proxy"),
+                "final" to str(finalOutbound),
                 "auto_detect_interface" to "true",
             ),
         )
@@ -153,37 +165,39 @@ object SingBoxFromShadowrocket {
         }
     }
 
-    private fun ruleToSingBox(line: String): String? {
-        val parts = line.split(',').map { it.trim() }
-        if (parts.isEmpty()) return null
-        val kind = parts[0].uppercase()
-        fun outboundFor(policy: String): String = when (policy.uppercase()) {
+    private fun outboundTagFor(policy: String): String =
+        when (policy.uppercase()) {
             "DIRECT" -> "direct"
             "REJECT", "BLOCK" -> "block"
             else -> "proxy"
         }
+
+    private fun ruleToSingBox(line: String): String? {
+        val parts = line.split(',').map { it.trim() }
+        if (parts.isEmpty()) return null
+        val kind = parts[0].uppercase()
         return when {
-            kind == "FINAL" && parts.size >= 2 ->
-                obj("outbound" to str(outboundFor(parts[1])))
+            // FINAL is handled as route.final — an empty matcher rule would steal all traffic.
+            kind == "FINAL" -> null
             kind == "DOMAIN-SUFFIX" && parts.size >= 3 ->
                 obj(
                     "domain_suffix" to arr(listOf(str(parts[1]))),
-                    "outbound" to str(outboundFor(parts[2])),
+                    "outbound" to str(outboundTagFor(parts[2])),
                 )
             kind == "DOMAIN" && parts.size >= 3 ->
                 obj(
                     "domain" to arr(listOf(str(parts[1]))),
-                    "outbound" to str(outboundFor(parts[2])),
+                    "outbound" to str(outboundTagFor(parts[2])),
                 )
             kind == "DOMAIN-KEYWORD" && parts.size >= 3 ->
                 obj(
                     "domain_keyword" to arr(listOf(str(parts[1]))),
-                    "outbound" to str(outboundFor(parts[2])),
+                    "outbound" to str(outboundTagFor(parts[2])),
                 )
             kind == "IP-CIDR" && parts.size >= 3 ->
                 obj(
                     "ip_cidr" to arr(listOf(str(parts[1]))),
-                    "outbound" to str(outboundFor(parts[2])),
+                    "outbound" to str(outboundTagFor(parts[2])),
                 )
             else -> null
         }

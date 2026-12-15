@@ -45,6 +45,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import wlp.car.MainActivity
 import wlp.car.R
+import wlp.car.net.TetherVpnShare
+import wlp.car.net.WanNetworks
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.Notification as LibboxNotification
 
@@ -52,24 +54,41 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
     private var commandServer: CommandServer? = null
     private var tunPfd: ParcelFileDescriptor? = null
     private var pendingJson: String? = null
+    private var sessionId: Int = 0
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         ensureChannel()
         startForeground(NOTIFICATION_ID, buildNotification("starting"))
+        val cmdSession = intent?.getIntExtra(EXTRA_SESSION, -1) ?: -1
         when (intent?.action) {
             ACTION_STOP -> {
+                // Stale STOP after a newer START must not tear down the live tunnel.
+                if (cmdSession >= 0 && cmdSession < activeSession.get()) {
+                    Log.i(TAG, "ignore stale STOP session=$cmdSession active=${activeSession.get()}")
+                    return START_STICKY
+                }
                 stopEngine()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                sessionId = cmdSession
                 pendingJson = intent.getStringExtra(EXTRA_CONFIG_JSON)
                 try {
                     startEngine(pendingJson ?: error("missing config json"))
+                    if (sessionId != activeSession.get()) {
+                        Log.i(TAG, "start superseded session=$sessionId active=${activeSession.get()}")
+                        stopEngine()
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                        return START_NOT_STICKY
+                    }
                     markStarted(true, null)
+                    Log.i(TAG, "tun up session=$sessionId")
+                    TetherVpnShare.apply(this)
                     val nm = getSystemService(NotificationManager::class.java)
                     nm.notify(NOTIFICATION_ID, buildNotification("direct"))
                 } catch (t: Throwable) {
@@ -114,8 +133,12 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         commandServer = null
         runCatching { tunPfd?.close() }
         tunPfd = null
-        DefaultNetworkMonitor.setListener(connectivity(), null)
-        running.set(false)
+        TetherVpnShare.clear()
+        DefaultNetworkMonitor.onWanChanged = null
+        DefaultNetworkMonitor.setListener(connectivity(), null, this)
+        if (sessionId == activeSession.get() || sessionId == 0) {
+            running.set(false)
+        }
     }
 
     private fun markStarted(ok: Boolean, error: String?) {
@@ -265,14 +288,20 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             }
         }
 
-        // Keep our own sockets off the tunnel when possible.
-        try {
-            builder.addDisallowedApplication(packageName)
-        } catch (_: NameNotFoundException) {
+        // Do NOT addDisallowedApplication(packageName): hub fetch must enter tun so
+        // ruserverhub.ru can ride PROXY. Binding to the VPN Network while disallowed
+        // yields EPERM on this HU.
+
+        val wan = WanNetworks.pick(connectivity())?.first
+        if (wan != null && Build.VERSION.SDK_INT >= 22) {
+            builder.setUnderlyingNetworks(arrayOf(wan))
         }
 
+        runCatching { tunPfd?.close() }
+        tunPfd = null
         val pfd = builder.establish() ?: error("android: vpn establish failed")
         tunPfd = pfd
+        pinUnderlying(wan)
         return pfd.fd
     }
 
@@ -300,12 +329,19 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         }
     }
 
+    private fun pinUnderlying(wan: android.net.Network?) {
+        if (Build.VERSION.SDK_INT < 22 || wan == null) return
+        runCatching { setUnderlyingNetworks(arrayOf(wan)) }
+    }
+
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.setListener(connectivity(), listener)
+        DefaultNetworkMonitor.onWanChanged = { network -> pinUnderlying(network) }
+        DefaultNetworkMonitor.setListener(connectivity(), listener, this)
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
-        DefaultNetworkMonitor.setListener(connectivity(), null)
+        DefaultNetworkMonitor.onWanChanged = null
+        DefaultNetworkMonitor.setListener(connectivity(), null, this)
     }
 
     override fun getInterfaces(): NetworkInterfaceIterator {
@@ -319,6 +355,13 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue
             val link = connectivity.getLinkProperties(network) ?: continue
             val name = link.interfaceName ?: continue
+            if (wlp.car.net.WanNetwork.isTetherIface(name)) continue
+            if (link.linkAddresses.any {
+                    wlp.car.net.WanNetwork.isSoftApAddress(it.address.hostAddress)
+                }
+            ) {
+                continue
+            }
             val nif = systemIfaces.find { it.name == name } ?: continue
 
             val box = LibboxNetworkInterface()
@@ -452,6 +495,7 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         const val ACTION_START = "wlp.car.DIRECT_START"
         const val ACTION_STOP = "wlp.car.DIRECT_STOP"
         const val EXTRA_CONFIG_JSON = "config_json"
+        const val EXTRA_SESSION = "session"
 
         @Volatile
         private var instance: DirectVpnService? = null
@@ -460,6 +504,8 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
         private val running = AtomicBoolean(false)
         private val lastError = AtomicReference<String?>(null)
         private val startLatch = AtomicReference<CountDownLatch?>(null)
+        private val activeSession = java.util.concurrent.atomic.AtomicInteger(0)
+        private val gate = Any()
 
         fun ensureLibboxSetup(context: Context) {
             if (!setupDone.compareAndSet(false, true)) return
@@ -486,15 +532,28 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             json: String,
             timeoutMs: Long = 20_000L,
         ): Boolean {
-            lastError.set(null)
-            running.set(false)
+            val session: Int
             val latch = CountDownLatch(1)
-            startLatch.set(latch)
+            synchronized(gate) {
+                // Tear down previous tunnel in-process. Do not enqueue STOP:
+                // a queued STOP after START was killing tun0 on this HU.
+                instance?.let {
+                    Log.i(TAG, "requestStart: sync-stop previous")
+                    it.stopEngine()
+                    it.stopSelf()
+                    instance = null
+                }
+                lastError.set(null)
+                running.set(false)
+                session = activeSession.incrementAndGet()
+                startLatch.set(latch)
+            }
 
             val intent =
                 Intent(context, DirectVpnService::class.java)
                     .setAction(ACTION_START)
                     .putExtra(EXTRA_CONFIG_JSON, json)
+                    .putExtra(EXTRA_SESSION, session)
             if (Build.VERSION.SDK_INT >= 26) {
                 context.startForegroundService(intent)
             } else {
@@ -505,22 +564,24 @@ class DirectVpnService : VpnService(), PlatformInterface, CommandServerHandler {
             if (!ok && lastError.get() == null) {
                 lastError.set("timeout waiting for libbox start")
             }
+            Log.i(TAG, "requestStart session=$session ok=$ok err=${lastError.get()}")
             return ok
         }
 
         fun requestStop(context: Context) {
-            val intent =
-                Intent(context, DirectVpnService::class.java).setAction(ACTION_STOP)
-            if (Build.VERSION.SDK_INT >= 26) {
-                runCatching { context.startForegroundService(intent) }
-            } else {
-                runCatching { context.startService(intent) }
+            synchronized(gate) {
+                activeSession.incrementAndGet()
+                instance?.let {
+                    it.stopEngine()
+                    it.stopSelf()
+                    instance = null
+                }
+                running.set(false)
             }
-            instance?.let {
-                it.stopEngine()
-                it.stopSelf()
+            // Intent only if nothing was attached; avoid STOP/START races on restart.
+            if (instance == null && !running.get()) {
+                // already stopped in-process
             }
-            running.set(false)
         }
     }
 }

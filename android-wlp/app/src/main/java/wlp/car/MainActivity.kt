@@ -11,6 +11,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.materialswitch.MaterialSwitch
+import wlp.car.net.TetherVpnShare
 import wlp.car.orch.OrchestratorService
 import wlp.car.prefs.Prefs
 import wlp.car.ui.StatusCopy
@@ -43,6 +45,18 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         findViewById<MaterialButton>(R.id.reconnect).setOnClickListener {
             ensureVpnThen { OrchestratorService.send(this, OrchestratorService.ACTION_RECONNECT) }
+        }
+        val shareSwitch = findViewById<MaterialSwitch>(R.id.shareVpnSwitch)
+        shareSwitch.isChecked = Prefs.shareVpnToHotspot(this)
+        updateShareHint(shareSwitch.isChecked)
+        shareSwitch.setOnCheckedChangeListener { _, checked ->
+            if (bindingUi) return@setOnCheckedChangeListener
+            Prefs.setShareVpnToHotspot(this, checked)
+            updateShareHint(checked)
+            OrchestratorService.appendLog(
+                if (checked) "share vpn: hotspot через туннель" else "share vpn: hotspot через оператора",
+            )
+            Thread { TetherVpnShare.apply(applicationContext) }.start()
         }
         val group = findViewById<MaterialButtonToggleGroup>(R.id.modeGroup)
         group.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -102,6 +116,14 @@ class MainActivity : AppCompatActivity() {
             group.check(want)
             bindingUi = false
         }
+        val shareSwitch = findViewById<MaterialSwitch>(R.id.shareVpnSwitch)
+        val shareWant = Prefs.shareVpnToHotspot(this)
+        if (shareSwitch.isChecked != shareWant) {
+            bindingUi = true
+            shareSwitch.isChecked = shareWant
+            bindingUi = false
+        }
+        updateShareHint(shareWant)
         val lines = OrchestratorService.logSnapshot()
         if (lines.size != lastLogCount) {
             lastLogCount = lines.size
@@ -111,6 +133,15 @@ class MainActivity : AppCompatActivity() {
                 findViewById<ScrollView>(R.id.logScroll).fullScroll(View.FOCUS_DOWN)
             }
         }
+    }
+
+    private fun updateShareHint(share: Boolean) {
+        findViewById<TextView>(R.id.shareVpnHint).text =
+            if (share) {
+                "Точка доступа идёт через туннель (нужен Magisk)"
+            } else {
+                "Точка доступа: интернет оператора, VPN только на ГУ"
+            }
     }
 
     private fun ensureVpnThen(block: () -> Unit) {

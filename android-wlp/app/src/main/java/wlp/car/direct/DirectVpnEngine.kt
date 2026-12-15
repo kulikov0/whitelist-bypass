@@ -29,4 +29,6 @@ class DirectVpnEngine(
         gateway.stop()
         running = false
     }
+
+    override fun isUp(): Boolean = running && DirectVpnService.isRunning()
 }

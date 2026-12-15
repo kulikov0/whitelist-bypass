@@ -19,7 +19,10 @@ object DefaultUrlOpener : UrlOpener {
         URL(url).openConnection() as HttpURLConnection
 }
 
-/** Prefer the VPN Network so hub HTTP works while wlp.car is excluded from the TUN. */
+/**
+ * Prefer the VPN Network when present. If bind is refused (EPERM while app was
+ * VPN-excluded), fall back to the default stack.
+ */
 class VpnPreferUrlOpener(private val context: Context) : UrlOpener {
     override fun open(url: String): HttpURLConnection {
         val cm = context.getSystemService(ConnectivityManager::class.java)
@@ -28,8 +31,14 @@ class VpnPreferUrlOpener(private val context: Context) : UrlOpener {
                 val caps = cm.getNetworkCapabilities(network) ?: return@firstOrNull false
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             }
-        val conn = if (vpn != null) vpn.openConnection(URL(url)) else URL(url).openConnection()
-        return conn as HttpURLConnection
+        if (vpn != null) {
+            try {
+                return vpn.openConnection(URL(url)) as HttpURLConnection
+            } catch (t: Exception) {
+                android.util.Log.w("WlpHub", "vpn bind failed, fallback default: ${t.message}")
+            }
+        }
+        return URL(url).openConnection() as HttpURLConnection
     }
 }
 
@@ -48,10 +57,18 @@ class HttpHubClient(
                     instanceFollowRedirects = true
                 }
             val code = connection.responseCode
-            if (code !in 200..299) return null
+            if (code !in 200..299) {
+                android.util.Log.w(TAG, "hub HTTP $code for $url")
+                return null
+            }
             connection.inputStream.bufferedReader().use { it.readText() }.takeIf { it.isNotBlank() }
-        } catch (_: Exception) {
+        } catch (t: Exception) {
+            android.util.Log.w(TAG, "hub fetch failed $url: ${t.javaClass.simpleName}: ${t.message}")
             null
         }
+    }
+
+    companion object {
+        private const val TAG = "WlpHub"
     }
 }

@@ -44,7 +44,7 @@ class Reachability(
                 timeoutMs = timeoutMs,
                 connector =
                     Connector { host, port, timeout ->
-                        val network = pickUnderlyingNetwork(cm)
+                        val network = WanNetworks.pick(cm)?.first ?: pickUnderlyingNetwork(cm)
                         try {
                             Socket().use { socket ->
                                 if (network != null) {
