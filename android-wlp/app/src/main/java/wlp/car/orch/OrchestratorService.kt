@@ -33,6 +33,7 @@ import wlp.car.direct.RealLibboxGateway
 import wlp.car.hub.HttpHubClient
 import wlp.car.hub.VpnPreferUrlOpener
 import wlp.car.net.Reachability
+import wlp.car.net.TetherVpnShare
 import wlp.car.net.WanNetworks
 import wlp.car.prefs.Prefs
 import wlp.car.ui.StatusCopy
@@ -118,6 +119,7 @@ class OrchestratorService : Service() {
     private suspend fun shutdownEngines() {
         runCatching { wlpPort.stop() }
         runCatching { directPort.stop() }
+        runCatching { TetherVpnShare.clear() }
     }
 
     private suspend fun runLoop() {
@@ -246,6 +248,10 @@ class OrchestratorService : Service() {
         }
 
         fun start(context: Context) {
+            if (!Prefs.wlpEnabled(context)) {
+                appendLog("start skipped: wlp_enabled=false")
+                return
+            }
             val intent = Intent(context, OrchestratorService::class.java)
             if (Build.VERSION.SDK_INT >= 26) {
                 context.startForegroundService(intent)
@@ -255,6 +261,10 @@ class OrchestratorService : Service() {
         }
 
         fun send(context: Context, action: String) {
+            if (action != ACTION_STOP && !Prefs.wlpEnabled(context)) {
+                appendLog("send skipped: wlp_enabled=false action=$action")
+                return
+            }
             val intent = Intent(context, OrchestratorService::class.java).setAction(action)
             if (Build.VERSION.SDK_INT >= 26) {
                 context.startForegroundService(intent)
