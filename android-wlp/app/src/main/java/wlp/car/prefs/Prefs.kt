@@ -8,6 +8,7 @@ object Prefs {
     private const val KEY_FORCE = "force_mode"
     private const val KEY_FAKE_DIRECT_OK = "fake_direct_ok"
     private const val KEY_SHARE_VPN_HOTSPOT = "share_vpn_hotspot"
+    private const val KEY_WLP_ENABLED = "wlp_enabled"
 
     fun slug(context: Context): String =
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -55,6 +56,22 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_SHARE_VPN_HOTSPOT, value)
+            .apply()
+    }
+
+    /**
+     * Master bypass switch. Default false: stock networking, no orchestrator/VPN.
+     */
+    internal fun wlpEnabledDefault(): Boolean = false
+
+    fun wlpEnabled(context: Context): Boolean =
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .getBoolean(KEY_WLP_ENABLED, wlpEnabledDefault())
+
+    fun setWlpEnabled(context: Context, value: Boolean) {
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_WLP_ENABLED, value)
             .apply()
     }
 }
