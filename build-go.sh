@@ -18,9 +18,10 @@ cd "$ROOT/relay"
 echo "Building gomobile .aar..."
 gomobile bind -v -trimpath -ldflags="-s -w" -target=android -androidapi 23 -o mobile.aar ./androidbind/ 2>&1
 
-echo "Copying .aar to android-app/libs..."
-mkdir -p ../android-app/app/libs
+echo "Copying .aar to android-app/libs and android-wlp/libs..."
+mkdir -p ../android-app/app/libs ../android-wlp/app/libs
 cp mobile.aar ../android-app/app/libs/mobile.aar
+cp mobile.aar ../android-wlp/app/libs/mobile.aar
 
 echo "Building Pion relay for Android..."
 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o ../android-app/app/src/main/jniLibs/arm64-v8a/librelay.so .

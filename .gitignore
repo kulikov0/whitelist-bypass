@@ -9,3 +9,4 @@ whitelist-experiments/
 
 headless/tests/stand/.context/
 headless/tests/.env
+.worktrees/
