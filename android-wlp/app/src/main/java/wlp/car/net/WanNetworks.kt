@@ -9,6 +9,21 @@ object WanNetworks {
     /** True when there is a non-AP upstream suitable for Direct/WLP. */
     fun hasUsableWan(cm: ConnectivityManager): Boolean = pick(cm) != null
 
+    fun softApUp(): Boolean = TetherVpnShare.findApIfaces().isNotEmpty()
+
+    /**
+     * SoftAP without cellular/ethernet: do not raise VPN (ADB over HU hotspot).
+     * SoftAP + healthy cell/eth: VPN allowed.
+     */
+    fun mayStartVpn(cm: ConnectivityManager): Boolean =
+        mayStartVpn(pick(cm)?.second, softApUp = softApUp())
+
+    fun mayStartVpn(wan: WanCandidate?, softApUp: Boolean): Boolean {
+        if (wan == null) return false
+        if (!softApUp) return true
+        return wan.transport == WanTransport.CELLULAR || wan.transport == WanTransport.ETHERNET
+    }
+
     fun pick(cm: ConnectivityManager): Pair<Network, WanCandidate>? {
         val scored = mutableListOf<Pair<Network, WanCandidate>>()
         for (network in cm.allNetworks) {

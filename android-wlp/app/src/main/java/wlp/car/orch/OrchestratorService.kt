@@ -18,15 +18,17 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import wlp.car.MainActivity
 import wlp.car.R
 import wlp.car.config.AssetReader
 import wlp.car.config.ConfigSource
 import wlp.car.config.ConfigStore
 import wlp.car.config.ResolvedConfig
+import wlp.car.direct.DefaultNetworkMonitor
 import wlp.car.direct.DirectVpnEngine
 import wlp.car.direct.DirectVpnService
 import wlp.car.direct.RealLibboxGateway
@@ -42,6 +44,10 @@ import wlp.car.wlp.WlpEngine
 class OrchestratorService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var loopJob: Job? = null
+    private val wanGate = WanGateWatchdog()
+    private val wanWake = Channel<Unit>(Channel.CONFLATED)
+    private var previousWanChanged: ((android.net.Network?) -> Unit)? = null
+    private var ownsWanWake = false
 
     private lateinit var machine: ModeMachine
     private lateinit var directPort: DirectPort
@@ -68,12 +74,23 @@ class OrchestratorService : Service() {
         machine = ModeMachine(directPort, wlpPort, Reachability.forContext(applicationContext))
         status = machine.mode
         source = lastSource
+        installWanWake()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
                 loopJob?.cancel()
+                clearWanWake()
+                activity = RuntimeActivity.OFF
+                facts =
+                    facts.copy(
+                        activity = RuntimeActivity.OFF,
+                        activityLabel = RuntimeLabels.activity(RuntimeActivity.OFF),
+                        tunLabel = "down",
+                        shareLabel = "выкл",
+                    )
+                status = Mode.OFFLINE
                 scope.launch { runCatching { shutdownEngines() } }
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -107,6 +124,7 @@ class OrchestratorService : Service() {
 
     override fun onDestroy() {
         loopJob?.cancel()
+        clearWanWake()
         runCatching {
             kotlinx.coroutines.runBlocking {
                 shutdownEngines()
@@ -116,26 +134,101 @@ class OrchestratorService : Service() {
         super.onDestroy()
     }
 
+    private fun installWanWake() {
+        if (ownsWanWake) return
+        previousWanChanged = DefaultNetworkMonitor.onWanChanged
+        DefaultNetworkMonitor.onWanChanged = { net ->
+            previousWanChanged?.invoke(net)
+            wanWake.trySend(Unit)
+        }
+        ownsWanWake = true
+    }
+
+    private fun clearWanWake() {
+        if (!ownsWanWake) return
+        DefaultNetworkMonitor.onWanChanged = previousWanChanged
+        previousWanChanged = null
+        ownsWanWake = false
+    }
+
+    private suspend fun waitGate(ms: Long) {
+        withTimeoutOrNull(ms) { wanWake.receive() }
+    }
+
     private suspend fun shutdownEngines() {
         runCatching { wlpPort.stop() }
         runCatching { directPort.stop() }
         runCatching { TetherVpnShare.clear() }
     }
 
+    private fun enginesUp(): Boolean =
+        runCatching { directPort.isUp() }.getOrDefault(false) || DirectVpnService.isRunning()
+
     private suspend fun runLoop() {
         val store = configStore()
         var first = true
+        var wasWaitingGate = false
         while (scope.isActive) {
+            if (!Prefs.wlpEnabled(this)) {
+                publishFacts(
+                    enabled = false,
+                    waitingWan = false,
+                    mode = Mode.OFFLINE,
+                    wanName = null,
+                    softAp = WanNetworks.softApUp(),
+                )
+                runCatching { TetherVpnShare.clear() }
+                waitGate(5_000L)
+                continue
+            }
             val cm = getSystemService(ConnectivityManager::class.java)
-            if (!WanNetworks.hasUsableWan(cm)) {
+            val wanPair = WanNetworks.pick(cm)
+            val softAp = WanNetworks.softApUp()
+            val mayStart = WanNetworks.mayStartVpn(wanPair?.second, softApUp = softAp)
+            if (!mayStart) {
                 status = Mode.OFFLINE
-                detail = "Нет сети для обхода"
+                detail =
+                    if (softAp) {
+                        "Точка доступа без LTE/Ethernet — жду WAN"
+                    } else {
+                        "Нет сети для обхода"
+                    }
                 lastError = ""
-                appendLog("wan gate: wait")
+                publishFacts(
+                    enabled = true,
+                    waitingWan = true,
+                    mode = Mode.OFFLINE,
+                    wanName = wanPair?.second?.name,
+                    softAp = softAp,
+                )
+                val up = enginesUp()
+                when (wanGate.decide(mayStartVpn = false, enginesUp = up)) {
+                    WanGateAction.TeardownAndWait -> {
+                        appendLog(
+                            "wan gate: teardown softap=$softAp wan=${wanPair?.second?.name ?: "none"}",
+                        )
+                        runCatching { shutdownEngines() }
+                        runCatching { TetherVpnShare.clear() }
+                    }
+                    WanGateAction.WaitOnly -> {
+                        appendLog(
+                            "wan gate: wait softap=$softAp wan=${wanPair?.second?.name ?: "none"}",
+                        )
+                        runCatching { TetherVpnShare.apply(this, tunnelStable = false) }
+                    }
+                    WanGateAction.Tick -> {
+                        // unreachable while mayStart=false
+                    }
+                }
                 val nm = getSystemService(NotificationManager::class.java)
                 nm.notify(NOTIFICATION_ID, buildNotification(Mode.OFFLINE))
-                delay(5_000L)
+                wasWaitingGate = true
+                waitGate(wanGate.nextBackoffMs())
                 continue
+            }
+            if (wasWaitingGate) {
+                wanGate.onGateOpen()
+                wasWaitingGate = false
             }
             val conf =
                 try {
@@ -166,12 +259,57 @@ class OrchestratorService : Service() {
                 lastError = ""
             }
             detail = StatusCopy.of(mode, conf.source, force, lastError).reason
-            appendLog("mode=${mode.name.lowercase()} ${detail}")
+            // WLP goes through LibboxGateway, not DirectVpnEngine.isUp().
+            val tunnelStable =
+                (mode == Mode.DIRECT || mode == Mode.WLP) && DirectVpnService.isRunning()
+            if (tunnelStable) {
+                wanGate.onSuccessfulTunnel()
+            }
+            runCatching { TetherVpnShare.apply(this, tunnelStable = tunnelStable) }
+            publishFacts(
+                enabled = true,
+                waitingWan = false,
+                mode = mode,
+                wanName = wanPair?.second?.name,
+                softAp = softAp,
+                tunnelStable = tunnelStable,
+            )
+            appendLog(
+                "mode=${mode.name.lowercase()} activity=${activity.name.lowercase()} ${detail}",
+            )
             val nm = getSystemService(NotificationManager::class.java)
             nm.notify(NOTIFICATION_ID, buildNotification(mode))
             val waitMs = if (mode == Mode.WLP) 15_000L else 30_000L
-            delay(waitMs)
+            waitGate(waitMs)
         }
+    }
+
+    private fun publishFacts(
+        enabled: Boolean,
+        waitingWan: Boolean,
+        mode: Mode,
+        wanName: String?,
+        softAp: Boolean,
+        tunnelStable: Boolean = false,
+    ) {
+        val act = RuntimeLabels.fromMode(enabled, waitingWan, mode, lastError)
+        activity = act
+        val shareWant = Prefs.shareVpnToHotspot(this)
+        facts =
+            RuntimeFacts(
+                activity = act,
+                activityLabel = RuntimeLabels.activity(act),
+                wanLabel = wanName ?: "нет",
+                softApLabel = if (softAp) "вкл" else "выкл",
+                tunLabel = if (tunnelStable) "up" else "down",
+                shareLabel =
+                    when {
+                        !shareWant -> "выкл"
+                        tunnelStable && softAp -> "через туннель"
+                        shareWant && !tunnelStable -> "ждёт туннель"
+                        else -> "вкл, без SoftAP"
+                    },
+            )
     }
 
     private fun configStore(): ConfigStore {
@@ -204,7 +342,9 @@ class OrchestratorService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(
-                "mode=${mode.name.lowercase()} source=${source.name.lowercase()} force=${Prefs.forceMode(this).ifBlank { "auto" }}",
+                "mode=${mode.name.lowercase()} activity=${activity.name.lowercase()} " +
+                    "source=${source.name.lowercase()} force=${Prefs.forceMode(this).ifBlank { "auto" }} " +
+                    "enabled=${Prefs.wlpEnabled(this)}",
             )
             .setSmallIcon(R.drawable.ic_power)
             .setContentIntent(open)
@@ -232,6 +372,20 @@ class OrchestratorService : Service() {
 
         @Volatile
         var lastError: String = ""
+
+        @Volatile
+        var activity: RuntimeActivity = RuntimeActivity.OFF
+
+        @Volatile
+        var facts: RuntimeFacts =
+            RuntimeFacts(
+                activity = RuntimeActivity.OFF,
+                activityLabel = RuntimeLabels.activity(RuntimeActivity.OFF),
+                wanLabel = "—",
+                softApLabel = "—",
+                tunLabel = "—",
+                shareLabel = "—",
+            )
 
         private val logLock = Any()
         private val logBuf = ArrayDeque<String>()

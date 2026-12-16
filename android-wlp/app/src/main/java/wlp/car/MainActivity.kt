@@ -109,6 +109,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindStatus() {
         val enabled = Prefs.wlpEnabled(this)
+        val facts = OrchestratorService.facts
         if (!enabled) {
             findViewById<TextView>(R.id.headline).text = "Штатная сеть"
             findViewById<TextView>(R.id.reason).text = "Обход выключен"
@@ -124,8 +125,14 @@ class MainActivity : AppCompatActivity() {
                     Prefs.forceMode(this),
                     OrchestratorService.lastError,
                 )
-            findViewById<TextView>(R.id.headline).text = copy.headline
-            findViewById<TextView>(R.id.reason).text = copy.reason
+            findViewById<TextView>(R.id.headline).text =
+                when (OrchestratorService.activity) {
+                    wlp.car.orch.RuntimeActivity.WAITING_WAN -> "Ждёт WAN"
+                    wlp.car.orch.RuntimeActivity.STARTING -> "Подключение"
+                    else -> copy.headline
+                }
+            findViewById<TextView>(R.id.reason).text =
+                OrchestratorService.detail.ifBlank { copy.reason }
             findViewById<TextView>(R.id.configValue).text = copy.configLabel
             findViewById<TextView>(R.id.forceValue).text = copy.forceLabel
             findViewById<TextView>(R.id.errorValue).text = copy.errorLabel
@@ -138,6 +145,12 @@ class MainActivity : AppCompatActivity() {
                 },
             )
         }
+        findViewById<TextView>(R.id.activityValue).text =
+            if (enabled) facts.activityLabel else "выключен"
+        findViewById<TextView>(R.id.wanValue).text = facts.wanLabel
+        findViewById<TextView>(R.id.softApValue).text = facts.softApLabel
+        findViewById<TextView>(R.id.tunValue).text = facts.tunLabel
+        findViewById<TextView>(R.id.shareStatusValue).text = facts.shareLabel
         val masterSwitch = findViewById<MaterialSwitch>(R.id.wlpEnabledSwitch)
         if (masterSwitch.isChecked != enabled) {
             bindingUi = true

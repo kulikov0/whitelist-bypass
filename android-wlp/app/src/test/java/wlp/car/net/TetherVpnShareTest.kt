@@ -39,6 +39,19 @@ class TetherVpnShareTest {
     }
 
     @Test
+    fun decide_clearsWhenTunnelUnstable() {
+        assertEquals(
+            TetherVpnShare.Decision.Clear,
+            TetherVpnShare.decide(
+                share = true,
+                tunUp = true,
+                apIfaces = listOf("wlan0"),
+                tunnelStable = false,
+            ),
+        )
+    }
+
+    @Test
     fun script_masqueradesTunAndDropsWan() {
         val script = TetherVpnShare.buildShareScript(listOf("wlan0"), listOf("seth_lte8"))
         assertTrue(script.contains("iptables -t nat -A WLP_SHARE_NAT -o tun0 -j MASQUERADE"))

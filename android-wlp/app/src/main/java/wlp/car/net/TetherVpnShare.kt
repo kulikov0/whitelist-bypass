@@ -28,8 +28,13 @@ object TetherVpnShare {
         share: Boolean,
         tunUp: Boolean,
         apIfaces: List<String>,
+        tunnelStable: Boolean = tunUp,
     ): Decision =
-        if (share && tunUp && apIfaces.isNotEmpty()) Decision.Apply else Decision.Clear
+        if (share && tunUp && tunnelStable && apIfaces.isNotEmpty()) {
+            Decision.Apply
+        } else {
+            Decision.Clear
+        }
 
     fun buildShareScript(
         apIfaces: List<String>,
@@ -64,18 +69,21 @@ object TetherVpnShare {
             }
         }
 
-    fun apply(context: Context) {
+    fun apply(context: Context, tunnelStable: Boolean = ifaceUp("tun0")) {
         val share = Prefs.shareVpnToHotspot(context)
         val ap = findApIfaces()
         val tunUp = ifaceUp("tun0")
-        val decision = decide(share, tunUp, ap)
-        val key = "$decision|${ap.sorted().joinToString(",")}|tun=$tunUp|share=$share"
+        val decision = decide(share, tunUp, ap, tunnelStable = tunnelStable)
+        val key = "$decision|${ap.sorted().joinToString(",")}|tun=$tunUp|stable=$tunnelStable|share=$share"
         if (key == lastApplied) return
         lastApplied = key
 
         if (decision == Decision.Clear) {
             clearRules()
-            Log.i(TAG, "share=off-or-idle ap=${ap.joinToString(",").ifEmpty { "none" }} tun=$tunUp")
+            Log.i(
+                TAG,
+                "share=off-or-idle ap=${ap.joinToString(",").ifEmpty { "none" }} tun=$tunUp stable=$tunnelStable",
+            )
             return
         }
 
